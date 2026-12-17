@@ -25,9 +25,6 @@ from perceiver.model.segmentation.losses import DeepSupervisionLoss, DiceCELoss
 from perceiver.model.segmentation.perceiver_unet import PerceiverUNet, PerceiverUNetConfig
 from perceiver.model.segmentation.sliding_window import sliding_window_inference
 
-MRI_UNLABELLED_CLASSES = (14, 15)  # AMOS MRI scans have no bladder / prostate-uterus labels
-
-
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--data-dir", required=True)
@@ -93,14 +90,10 @@ def validate(model, cases, patch_size, device):
 
         logits = sliding_window_inference(predict, image, patch_size, NUM_CLASSES, step=0.5, batch_size=2,
                                           pad_value=case.pad_value)
-        if case.modality == "mri":
-            logits[list(MRI_UNLABELLED_CLASSES)] = -1e4
         pred = logits.argmax(0)
         target = torch.from_numpy(case.label).to(device).long()
         row = np.full(NUM_CLASSES - 1, np.nan)
         for c in range(1, NUM_CLASSES):
-            if case.modality == "mri" and c in MRI_UNLABELLED_CLASSES:
-                continue
             p, g = pred == c, target == c
             ps, gs = p.sum().item(), g.sum().item()
             if ps + gs > 0:

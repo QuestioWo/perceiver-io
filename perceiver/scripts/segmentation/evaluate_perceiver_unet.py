@@ -25,9 +25,6 @@ from perceiver.model.segmentation.metrics import dice_per_class, hd95
 from perceiver.model.segmentation.perceiver_unet import PerceiverUNet, PerceiverUNetConfig
 from perceiver.model.segmentation.sliding_window import sliding_window_inference
 
-MRI_UNLABELLED_CLASSES = (14, 15)
-
-
 def reference_image(path: str) -> sitk.Image:
     """Empty image with the geometry of `path` (reads only the header)."""
     r = sitk.ImageFileReader()
@@ -63,7 +60,7 @@ def score_case(cid, modality, pred_img, label_path, want_hd95, save_dir):
     gt = sitk.GetArrayFromImage(gt_img)
     gt[gt >= NUM_CLASSES] = 0
     pred = sitk.GetArrayFromImage(pred_img)
-    exclude = MRI_UNLABELLED_CLASSES if modality == "mri" else ()
+    exclude = ()
     dice = dice_per_class(pred, gt, NUM_CLASSES, exclude)
     hds = None
     if want_hd95:
@@ -124,8 +121,7 @@ def main():
         probs = torch.softmax(logits.float(), dim=0).half()
         del logits, x
         image_path, label_path = paths[cid]
-        exclude = MRI_UNLABELLED_CLASSES if modality == "mri" else ()
-        pred_img = probabilities_to_original(probs, meta, reference_image(image_path), exclude_classes=exclude)
+        pred_img = probabilities_to_original(probs, meta, reference_image(image_path))
         del probs
         torch.cuda.empty_cache()
         futures.append(pool.submit(score_case, cid, modality, pred_img, label_path, args.hd95, args.save_predictions))
