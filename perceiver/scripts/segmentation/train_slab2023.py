@@ -7,12 +7,15 @@ Variants (--variant), all with the final 2023 full-scan slab range (slices 40-18
   modern  fixed + the current defaults (usable attention widths, input-conditioned queries, dropout 0.1),
           trained on all 240 training scans (CT and MRI)
 
-Budget: --max-hours of training time (Lightning's Timer; its state is in the checkpoint, so it survives pauses).
+Trained to convergence like the 2023 model ("until it appeared it converged", constant LR): early stopping once the
+validation Dice has not improved by --min-delta for --patience validations (every --val-every-steps steps), with
+--max-hours of training time as a cap (Lightning's Timer). Both keep their state in the checkpoint, so they survive
+pauses.
 SIGTERM saves <run_dir>/last.ckpt and exits 3; running again resumes from it. Progress goes to
 <run_dir>/metrics.jsonl ({"it": step, ...}) and TensorBoard (<run_dir>/tb).
 
     python -m perceiver.scripts.segmentation.train_slab2023 --data-dir /mnt/d/datasets/amos22_slab2023 \\
-        --run-dir /mnt/d/ml_runs/perceiver-amos/slab2023_legacy --variant legacy --max-hours 8
+        --run-dir /mnt/d/ml_runs/perceiver-amos/slab2023_legacy --variant legacy
 """
 
 import argparse
@@ -26,7 +29,7 @@ from dataclasses import fields
 import numpy as np
 import pytorch_lightning as pl
 import torch
-from pytorch_lightning.callbacks import Callback, Timer
+from pytorch_lightning.callbacks import Callback, EarlyStopping, Timer
 from pytorch_lightning.loggers import TensorBoardLogger
 from pytorch_lightning.utilities.exceptions import SIGTERMException
 from torch.utils.data import DataLoader, Dataset
@@ -143,12 +146,14 @@ def main():
     p.add_argument("--data-dir", required=True)
     p.add_argument("--run-dir", required=True)
     p.add_argument("--variant", choices=sorted(VARIANTS), required=True)
-    p.add_argument("--max-hours", type=float, default=8.0)
+    p.add_argument("--max-hours", type=float, default=48.0, help="cap on training time")
+    p.add_argument("--patience", type=int, default=20, help="validations without improvement before stopping")
+    p.add_argument("--min-delta", type=float, default=0.002, help="smallest val Dice gain counted as improvement")
     p.add_argument("--val-cases", type=int, default=20)
     p.add_argument("--val-every-steps", type=int, default=500)
     p.add_argument("--ckpt-every-steps", type=int, default=100)
     p.add_argument("--workers", type=int, default=4)
-    p.add_argument("--max-steps", type=int, default=-1, help="optional step cap (the budget is --max-hours)")
+    p.add_argument("--max-steps", type=int, default=-1, help="optional step cap")
     p.add_argument("--params-json", default=None, help="overrides of the variant's parameters (testing)")
     p.add_argument("--accelerator", default="gpu")
     a = p.parse_args()
@@ -159,7 +164,7 @@ def main():
     params = dict(VARIANTS[a.variant], **json.loads(a.params_json or "{}"))
     with open(os.path.join(a.run_dir, "config.json"), "w") as f:
         json.dump({"variant": a.variant, "train_split": TRAIN_SPLIT[a.variant], "params": params,
-                   "max_hours": a.max_hours}, f, indent=1)
+                   "max_hours": a.max_hours, "patience": a.patience, "min_delta": a.min_delta}, f, indent=1)
     model = build_model(params)
     n_params = sum(p.numel() for p in model.parameters())
     train_ds, val_ds = datasets(a.data_dir, TRAIN_SPLIT[a.variant], a.val_cases)
@@ -170,7 +175,9 @@ def main():
     progress = QueueProgress(a.run_dir, a.ckpt_every_steps)
     trainer = pl.Trainer(
         accelerator=a.accelerator, devices=1, precision="32-true", max_epochs=-1, max_steps=a.max_steps,
-        callbacks=[Timer(duration=dict(seconds=int(a.max_hours * 3600)), interval="step"), progress],
+        callbacks=[Timer(duration=dict(seconds=int(a.max_hours * 3600)), interval="step"), progress,
+                   EarlyStopping(monitor="val_dice", mode="max", patience=a.patience, min_delta=a.min_delta,
+                                 check_on_train_epoch_end=False, verbose=True)],
         logger=TensorBoardLogger(a.run_dir, name="tb", version=""),
         val_check_interval=min(a.val_every_steps, len(train_ds)), check_val_every_n_epoch=None,
         num_sanity_val_steps=0, enable_checkpointing=False, enable_progress_bar=False, log_every_n_steps=10,

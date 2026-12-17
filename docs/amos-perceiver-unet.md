@@ -157,11 +157,42 @@ Tests: `.venv/bin/python -m pytest tests/segmentation`.
 | 5 | `pu_posquery_100000` | decoder queries built from position only (image-independent, as the 2023 model's) vs from features |
 | 6 | `pu_bottleneck_100000` | Perceiver only at the 8^3 bottleneck vs at three scales |
 | 7 | `nnunet_resencm` | reference: nnU-Net v2 ResEnc M (official code, 3d_fullres, 1000 epochs, same split) |
-| 8 | `slab2023_legacy` | the 2023 dissertation model as it was run (misalignment included), 8 h |
+| 8 | `slab2023_legacy` | the 2023 dissertation model as it was run (misalignment included) |
 | 9 | `slab2023_fixed` | ... with the misalignment fixed: what did the bug cost? |
 | 10 | `slab2023_modern` | ... plus usable attention widths, image-conditioned queries, all 240 scans |
+| 11 | `pu_hpo` | nevergrad search over training hyperparameters (24 proxy runs, see below) |
+| 12 | `pu_tuned` | the Perceiver U-Net retrained with the best hyperparameters found |
 
 Then: a future-work write-up from these results (`docs/amos-future-work.md`) and training of the resulting models.
+
+### Training length: to convergence, not to a fixed budget
+
+Every model is trained until more training stops helping:
+* Perceiver U-Net jobs (1-6, 12): the 100k-iteration schedule (warm-up, poly decay to 0), then extension cycles of
+  50k iterations (`--extend-iterations`): warm restart to half the peak LR, poly decay again. At the end of every
+  cycle the model is validated on the whole validation split (120 cases); another cycle follows while the last one
+  raised that Dice by at least 0.002, up to 400k iterations. Every run gets at least one extension (one cycle alone
+  cannot show whether more would help). The model at each cycle end is kept (`cycle_<it>.pt`), so the 100k models
+  can still be compared at equal budget. Job 1 had already finished its 100k schedule; it continues the same way
+  (its 100k evaluation is kept in `eval_val_it100000/`).
+* nnU-Net (7): its own standard schedule, 1000 epochs x 250 iterations (250k iterations, batch 2), which is what
+  nnU-Net's authors train to.
+* 2023 slab models (8-10): constant LR as in 2023 ("trained until it appeared it converged"), so they stop on a
+  plateau: no validation-Dice gain of 0.002 in 20 validations (10k steps), capped at 48 h.
+
+The extension decision uses the validation split, which the results below are also reported on; it only chooses
+when to stop, between models one cycle apart.
+
+### GPU throughput
+
+While training, the GPU is 90-99% busy (about 194 W of its 250 W at 2.8 GHz). Since 17 Dec the trainer copies each
+batch to the GPU on a side CUDA stream in a background thread and no longer waits for the GPU every iteration: the
+non-finite-loss check runs on the GPU, and the fused AdamW step skips itself (`found_inf`) instead of the host
+deciding. On the same data stream (identical losses) that took training from 3.07 to 3.29 it/s (+7%, about 35 min
+saved per 100k iterations); the data wait went from 3-4% to 0. GPU use still dips, by design, during validation
+(every 4000 iterations, about a minute), evaluation between jobs (about 6 min, mostly CPU: mapping predictions back
+to the scan grid, NSD and HD95) and job start-up (about 2 min: loading 12 GiB of cases, `torch.compile`). Windows
+Task Manager's default GPU graph ("3D") does not show CUDA work from WSL; pick the "Cuda" or "Compute_0" graph.
 
 Notes on choices:
 * Translation is already part of training: every patch is cut at a random position (a third centred on a random
@@ -207,6 +238,36 @@ Two more 2023 findings from setting this up:
   training list, which is sorted by case id; the 40 MRI scans (ids 500+) all fell into the held-out 30%.
 * **The 2023 template caps accuracy.** Sending ground-truth labels through the template and back (perfect
   predictions) gives Dice 0.84-0.90 on the first cases, against 0.97 for the 1.5 mm pipeline of the other models.
+
+### Hyperparameter search (`pu_hpo`, nevergrad)
+
+`scripts/amos/hpo_nevergrad.py` runs nevergrad's NGOpt (the optimiser the 2023 `automated_mapper.py` used for the
+slab model's architecture) over the training recipe: LR, weight decay, foreground oversampling, Dice:CE loss
+weight, drop-path, rotation probability and the number of latents (128/256/512). Trial 0 is the current default.
+Each trial is a 20k-iteration proxy run on 210 training cases, scored by the Dice on the other 30 (CT and MRI in
+proportion), so the validation split stays untouched. 24 trials take about two days. Short runs favour settings
+that learn fast (a large LR above all), so the winner is retrained at full length (`pu_tuned`) and judged on the
+validation split like every other model. Before the search starts, the base settings it searches around
+(mirroring, decoder queries, Perceiver stages) are set from the results of jobs 2-6.
+
+Pausing works as for every job: the running trial checkpoints; on restart the optimiser is rebuilt by replaying
+the finished trials and the interrupted trial resumes. Trial checkpoints are deleted once a trial is scored (logs
+are kept), to save about 17 GB.
+
+## Results (official validation split, 120 cases, original scan geometry)
+
+Dice and NSD (1 mm tolerance) are macro-averaged over the 15 organs; HD95 in mm.
+
+| job | iterations | Dice all / CT / MRI | NSD all / CT / MRI | HD95 |
+|---|---|---|---|---|
+| `perceiver_unet_100000` | 100k (main schedule) | 0.8925 / 0.8965 / 0.8712 | 0.7979 / 0.8223 / 0.6683 | 3.89 |
+
+The Perceiver U-Net at 100k iterations reaches mean(DSC, NSD) = 0.845, against 0.8595 for the leaderboard's 1st place
+(0.899 / 0.820) and 0.800 for 10th place, and 0.0114 for the 2023 model. These numbers are on the validation split,
+not the test set, and the NSD tolerance is assumed, so this is an indication rather than a ranking. The weakest
+organs are the adrenal glands (Dice 0.78), duodenum (0.81) and gallbladder (0.84), and MRI boundaries (NSD 0.67 vs
+0.82 on CT). The validation Dice was still rising when the schedule ended (0.8796 at 72k, 0.8820 at 100k on 20
+cases), hence the extension cycles above.
 
 ## Reference points (AMOS22)
 

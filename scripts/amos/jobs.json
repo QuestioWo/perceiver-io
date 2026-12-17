@@ -23,24 +23,7 @@
  "jobs": [
   {
    "name": "perceiver_unet_100000",
-   "note": "Perceiver U-Net, recipe v1 (baseline)",
-   "train": [
-    "{py}",
-    "-W",
-    "ignore",
-    "-m",
-    "perceiver.scripts.segmentation.train_perceiver_unet",
-    "--data-dir",
-    "{data}",
-    "--run-dir",
-    "{run_dir}",
-    "--iterations",
-    "100000"
-   ]
-  },
-  {
-   "name": "conv_unet_100000",
-   "note": "ablation: no Perceiver (plain residual U-Net)",
+   "note": "Perceiver U-Net, recipe v1 (baseline); then 50k-iteration extension cycles while the full-validation Dice still improves",
    "train": [
     "{py}",
     "-W",
@@ -53,12 +36,33 @@
     "{run_dir}",
     "--iterations",
     "100000",
-    "--no-perceiver"
+    "--extend-iterations",
+    "50000"
+   ]
+  },
+  {
+   "name": "conv_unet_100000",
+   "note": "ablation: no Perceiver (plain residual U-Net); then 50k-iteration extension cycles while the full-validation Dice still improves",
+   "train": [
+    "{py}",
+    "-W",
+    "ignore",
+    "-m",
+    "perceiver.scripts.segmentation.train_perceiver_unet",
+    "--data-dir",
+    "{data}",
+    "--run-dir",
+    "{run_dir}",
+    "--iterations",
+    "100000",
+    "--no-perceiver",
+    "--extend-iterations",
+    "50000"
    ]
   },
   {
    "name": "pu_mirror_swap_100000",
-   "note": "tweak: left-right mirroring (p=0.5), left/right labels swapped (side-of-body naming)",
+   "note": "tweak: left-right mirroring (p=0.5), left/right labels swapped (side-of-body naming); then 50k-iteration extension cycles while the full-validation Dice still improves",
    "train": [
     "{py}",
     "-W",
@@ -74,12 +78,14 @@
     "--mirror-p",
     "0",
     "0",
-    "0.5"
+    "0.5",
+    "--extend-iterations",
+    "50000"
    ]
   },
   {
    "name": "pu_mirror_noswap_100000",
-   "note": "tweak: left-right mirroring (p=0.5), labels not swapped (nnU-Net style)",
+   "note": "tweak: left-right mirroring (p=0.5), labels not swapped (nnU-Net style); then 50k-iteration extension cycles while the full-validation Dice still improves",
    "train": [
     "{py}",
     "-W",
@@ -97,12 +103,14 @@
     "0",
     "0.5",
     "--aug-json",
-    "{\"lr_swap_pairs\": []}"
+    "{\"lr_swap_pairs\": []}",
+    "--extend-iterations",
+    "50000"
    ]
   },
   {
    "name": "pu_posquery_100000",
-   "note": "ablation: decoder queries from position only (2023-style, image-independent)",
+   "note": "ablation: decoder queries from position only (2023-style, image-independent); then 50k-iteration extension cycles while the full-validation Dice still improves",
    "train": [
     "{py}",
     "-W",
@@ -116,12 +124,14 @@
     "--iterations",
     "100000",
     "--model-json",
-    "{\"write_query\": \"position\"}"
+    "{\"write_query\": \"position\"}",
+    "--extend-iterations",
+    "50000"
    ]
   },
   {
    "name": "pu_bottleneck_100000",
-   "note": "ablation: Perceiver reads/writes only at the bottleneck (8^3)",
+   "note": "ablation: Perceiver reads/writes only at the bottleneck (8^3); then 50k-iteration extension cycles while the full-validation Dice still improves",
    "train": [
     "{py}",
     "-W",
@@ -135,7 +145,9 @@
     "--iterations",
     "100000",
     "--model-json",
-    "{\"read_stages\": [4], \"write_stages\": [4]}"
+    "{\"read_stages\": [4], \"write_stages\": [4]}",
+    "--extend-iterations",
+    "50000"
    ]
   },
   {
@@ -165,11 +177,11 @@
   },
   {
    "name": "slab2023_legacy",
-   "note": "2023 dissertation model as run: full-scan slabs 40-180, learned queries, 40-slice image/label misalignment, 2023 split (168 CT scans), 8 h",
+   "note": "2023 dissertation model as run: full-scan slabs 40-180, learned queries, 40-slice image/label misalignment, 2023 split (168 CT scans), trained to a plateau (early stopping, 48 h cap)",
    "train": [
     "bash",
     "-c",
-    "{py} -W ignore scripts/amos/slab2023_preprocess.py --amos {raw} --out /mnt/d/datasets/amos22_slab2023 --workers 4 && exec {py} -W ignore -m perceiver.scripts.segmentation.train_slab2023 --data-dir /mnt/d/datasets/amos22_slab2023 --run-dir {run_dir} --variant legacy --max-hours 8"
+    "{py} -W ignore scripts/amos/slab2023_preprocess.py --amos {raw} --out /mnt/d/datasets/amos22_slab2023 --workers 4 && exec {py} -W ignore -m perceiver.scripts.segmentation.train_slab2023 --data-dir /mnt/d/datasets/amos22_slab2023 --run-dir {run_dir} --variant legacy"
    ],
    "eval": [
     "{py}",
@@ -189,11 +201,11 @@
   },
   {
    "name": "slab2023_fixed",
-   "note": "as slab2023_legacy with the misalignment fixed, 8 h",
+   "note": "as slab2023_legacy with the misalignment fixed, trained to a plateau (early stopping, 48 h cap)",
    "train": [
     "bash",
     "-c",
-    "{py} -W ignore scripts/amos/slab2023_preprocess.py --amos {raw} --out /mnt/d/datasets/amos22_slab2023 --workers 4 && exec {py} -W ignore -m perceiver.scripts.segmentation.train_slab2023 --data-dir /mnt/d/datasets/amos22_slab2023 --run-dir {run_dir} --variant fixed --max-hours 8"
+    "{py} -W ignore scripts/amos/slab2023_preprocess.py --amos {raw} --out /mnt/d/datasets/amos22_slab2023 --workers 4 && exec {py} -W ignore -m perceiver.scripts.segmentation.train_slab2023 --data-dir /mnt/d/datasets/amos22_slab2023 --run-dir {run_dir} --variant fixed"
    ],
    "eval": [
     "{py}",
@@ -213,11 +225,11 @@
   },
   {
    "name": "slab2023_modern",
-   "note": "fixed + current slab defaults (usable attention widths, input-conditioned queries, dropout 0.1), all 240 train scans, 8 h",
+   "note": "fixed + current slab defaults (usable attention widths, input-conditioned queries, dropout 0.1), all 240 train scans, trained to a plateau (early stopping, 48 h cap)",
    "train": [
     "bash",
     "-c",
-    "{py} -W ignore scripts/amos/slab2023_preprocess.py --amos {raw} --out /mnt/d/datasets/amos22_slab2023 --workers 4 && exec {py} -W ignore -m perceiver.scripts.segmentation.train_slab2023 --data-dir /mnt/d/datasets/amos22_slab2023 --run-dir {run_dir} --variant modern --max-hours 8"
+    "{py} -W ignore scripts/amos/slab2023_preprocess.py --amos {raw} --out /mnt/d/datasets/amos22_slab2023 --workers 4 && exec {py} -W ignore -m perceiver.scripts.segmentation.train_slab2023 --data-dir /mnt/d/datasets/amos22_slab2023 --run-dir {run_dir} --variant modern"
    ],
    "eval": [
     "{py}",
@@ -233,6 +245,52 @@
     "{data}",
     "--raw-dir",
     "{raw}"
+   ]
+  },
+  {
+   "name": "pu_hpo",
+   "note": "nevergrad (NGOpt) search, 24 proxy runs of 20k iterations scored on 30 held-out training cases",
+   "train": [
+    "{py}",
+    "-W",
+    "ignore",
+    "scripts/amos/hpo_nevergrad.py",
+    "--data-dir",
+    "{data}",
+    "--run-dir",
+    "{run_dir}",
+    "--budget",
+    "24",
+    "--trial-iterations",
+    "20000",
+    "--holdout",
+    "30"
+   ],
+   "eval": [
+    "{py}",
+    "-c",
+    "print('search job: nothing to evaluate (pu_tuned retrains the best trial)')"
+   ]
+  },
+  {
+   "name": "pu_tuned",
+   "note": "Perceiver U-Net with the best pu_hpo hyperparameters, 100k + extension cycles",
+   "train": [
+    "{py}",
+    "-W",
+    "ignore",
+    "-m",
+    "perceiver.scripts.segmentation.train_perceiver_unet",
+    "--data-dir",
+    "{data}",
+    "--run-dir",
+    "{run_dir}",
+    "--iterations",
+    "100000",
+    "--extend-iterations",
+    "50000",
+    "--hparams-json",
+    "{runs}/pu_hpo/best_args.json"
    ]
   }
  ]
