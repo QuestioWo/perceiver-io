@@ -161,6 +161,7 @@ Tests: `.venv/bin/python -m pytest tests/segmentation`.
 | 4 | `pu_mirror_noswap_100000` | ... or naming them by anatomy (labels not swapped, as nnU-Net does)? |
 | 5 | `pu_posquery_100000` | decoder queries built from position only (image-independent, as the 2023 model's) vs from features |
 | 6 | `pu_bottleneck_100000` | Perceiver only at the 8^3 bottleneck vs at three scales |
+| 6b | `pu_intensity_aug_100000` | stronger intensity augmentation for scanner / modality variation (below) |
 | 7 | `nnunet_resencm` | reference: nnU-Net v2 ResEnc M (official code, 3d_fullres, 1000 epochs, same split) |
 | 8 | `slab2023_legacy` | the 2023 dissertation model as it was run (misalignment included) |
 | 9 | `slab2023_fixed` | ... with the misalignment fixed: what did the bug cost? |
@@ -229,6 +230,13 @@ Notes on choices:
   average organ position (the 2023 model's failure mode, through its learned per-voxel output queries).
 * Mirroring is off in recipe v1 because AMOS has left/right classes; jobs 3-4 test the two consistent ways to
   mirror. Either way real scans satisfy both naming rules; mirroring removes one of the two cues.
+* Intensity augmentation: recipe v1 already varies brightness (x0.75-1.25), contrast, gamma, noise, blur and
+  resolution (nnU-Net's set, each applied to 10-30% of patches). Job 6b tests a stronger set aimed at scanner and
+  modality differences: brightness and contrast twice as often and wider, additive offsets, smooth bias fields (MRI
+  coil inhomogeneity) and random intensity-remapping curves (reconstruction kernels, vendors, contrast phases; a
+  quarter of them non-monotonic, reordering tissue intensities as a change of modality does). Augmentation is
+  drawn afresh for every patch, so it enlarges the dataset on the fly without storing copies. If 6b wins, the
+  search (11) and the final models start from its settings.
 * Loss: cross-entropy + batch soft Dice with deep supervision (nnU-Net's), unchanged. The organs that lag
   (adrenal glands, oesophagus, gallbladder, duodenum) are small; per-organ validation Dice is in TensorBoard.
 
@@ -314,6 +322,10 @@ The original challenge (Aug 2022) was won in both tasks by team Organoids (DKFZ,
 
 
 * 2023 dissertation model: leaderboard mean(DSC, NSD) 0.0114 (DSC 0.016), 0.022 Dice on its own held-out split.
-* nnU-Net and its residual-encoder variants: Dice about 0.915-0.926 on AMOS22 (nnU-Net Revisited, MICCAI 2024,
-  5-fold cross-validation, full resolution). The 1.5 mm grid used here costs some accuracy on thin structures
-  (adrenal glands, esophagus) in exchange for 192 mm patches that fit a 12 GB GPU.
+* nnU-Net and its residual-encoder variants on AMOS22 (nnU-Net Revisited, MICCAI 2024, Tables 1 and 4: 5-fold
+  cross-validation over the 360 labelled scans, so each fold trains on 288, full resolution, 40 GB A100):
+  Dice 0.886 (nnU-Net), 0.888 (ResEnc M, the configuration of job 7), 0.894 (L), 0.897 (XL); NSD at 2 mm 0.915,
+  0.917, 0.924, 0.926. (An earlier version of this file gave the NSD figures as Dice.) Different cases, training-set
+  size and NSD tolerance from the numbers here, hence job 7: the same network on exactly this split and evaluation.
+  The 1.5 mm grid used here costs some accuracy on thin structures (adrenal glands, esophagus) in exchange for
+  192 mm patches that fit a 12 GB GPU.

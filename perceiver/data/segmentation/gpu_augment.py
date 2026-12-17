@@ -4,6 +4,12 @@ swaps left/right labels).
 Spatial: random rotation and scaling via one `affine_grid` / `grid_sample`, which also crops the larger CPU crop
 down to the training patch. Intensity: Gaussian noise and blur, brightness, contrast, simulated low resolution and
 gamma. Mirroring is off by default because AMOS has left/right organ classes (kidneys, adrenal glands).
+
+Optional scanner / modality variation (off by default): an additive brightness offset, a smooth multiplicative bias
+field (MRI coil inhomogeneity, scanner-to-scanner differences) and a random intensity remapping curve (different
+reconstruction kernels, vendors and contrast phases; a share of the curves are non-monotonic, reordering tissue
+intensities as a change of modality does). Every augmentation is drawn afresh for every patch, so the network never
+sees the same input twice: the dataset is enlarged on the fly, with nothing extra stored.
 """
 
 import math
@@ -36,6 +42,15 @@ class AugmentConfig:
     p_mirror: Tuple[float, float, float] = (0.0, 0.0, 0.0)  # per axis (z, y, x); x is left-right (LPS)
     # label pairs exchanged when a sample is mirrored left-right (AMOS: kidneys 2/3, adrenal glands 11/12)
     lr_swap_pairs: Tuple[Tuple[int, int], ...] = ((2, 3), (11, 12))
+    # scanner / modality variation (off by default)
+    p_shift: float = 0.0  # additive brightness offset, in normalised intensity units
+    shift_range: Tuple[float, float] = (-0.2, 0.2)
+    p_bias_field: float = 0.0  # smooth multiplicative field
+    bias_field_strength: Tuple[float, float] = (0.05, 0.3)  # standard deviation of the log field
+    bias_field_grid: int = 4  # random control values per axis, interpolated over the patch
+    p_intensity_curve: float = 0.0  # random piecewise-linear remapping of the intensity range
+    intensity_curve_points: int = 4  # interior knots
+    p_curve_nonmonotonic: float = 0.25  # share of remappings that may reorder intensities
 
 
 def _uniform(n, lo, hi, device):
@@ -118,6 +133,33 @@ def _gaussian_blur(x: torch.Tensor, sigma: float) -> torch.Tensor:
     return x
 
 
+def _bias_field(x: torch.Tensor, strength: float, grid: int) -> torch.Tensor:
+    """Multiply the intensities above the sample's minimum by a smooth random field exp(g), g ~ N(0, strength^2)
+    at grid^3 control points, interpolated trilinearly."""
+    g = torch.randn(1, 1, grid, grid, grid, device=x.device, dtype=x.dtype) * strength
+    field = torch.exp(F.interpolate(g, size=x.shape[2:], mode="trilinear", align_corners=True))
+    lo = x.amin()
+    return (x - lo) * field + lo
+
+
+def _intensity_curve(x: torch.Tensor, points: int, monotonic: bool) -> torch.Tensor:
+    """Remap intensities through a random piecewise-linear curve with `points` interior knots (uniform in the
+    sample's range), then restore the sample's mean and standard deviation."""
+    lo, hi = x.amin(), x.amax()
+    t = ((x - lo) / (hi - lo + 1e-7)).clamp(0, 1)
+    if monotonic:
+        inner = torch.rand(points, device=x.device, dtype=x.dtype).sort().values
+        ys = torch.cat([inner.new_zeros(1), inner, inner.new_ones(1)])
+    else:
+        ys = torch.rand(points + 2, device=x.device, dtype=x.dtype)
+    u = t * (points + 1)
+    seg = u.floor().long().clamp(max=points)
+    frac = u - seg
+    y = ys[seg] * (1 - frac) + ys[seg + 1] * frac
+    y = y * (hi - lo) + lo
+    return (y - y.mean()) / (y.std() + 1e-8) * x.std() + x.mean()
+
+
 @torch.no_grad()
 def intensity_transform(x: torch.Tensor, cfg: AugmentConfig) -> torch.Tensor:
     """x (B,1,Z,Y,X) normalised float32, augmented per sample."""
@@ -126,6 +168,15 @@ def intensity_transform(x: torch.Tensor, cfg: AugmentConfig) -> torch.Tensor:
     for i in range(b):
         xi = x[i : i + 1]
         r = torch.rand(8).tolist()
+        if cfg.p_bias_field or cfg.p_intensity_curve or cfg.p_shift:  # acquisition effects first (no extra
+            r2 = torch.rand(3).tolist()  # random draws when off, so runs without them are unchanged)
+            if r2[0] < cfg.p_bias_field:
+                xi = _bias_field(xi, _uniform(1, *cfg.bias_field_strength, "cpu").item(), cfg.bias_field_grid)
+            if r2[1] < cfg.p_intensity_curve:
+                monotonic = torch.rand(1).item() >= cfg.p_curve_nonmonotonic
+                xi = _intensity_curve(xi, cfg.intensity_curve_points, monotonic)
+            if r2[2] < cfg.p_shift:
+                xi = xi + _uniform(1, *cfg.shift_range, "cpu").item()
         if r[0] < cfg.p_noise:
             std = _uniform(1, *cfg.noise_std, "cpu").item()
             xi = xi + torch.randn_like(xi) * std

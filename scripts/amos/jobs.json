@@ -151,6 +151,27 @@
    ]
   },
   {
+   "name": "pu_intensity_aug_100000",
+   "note": "tweak: stronger scanner/modality intensity augmentation (brightness and contrast twice as often and wider, offsets, bias fields, random intensity curves); then 50k-iteration extension cycles while the full-validation Dice still improves",
+   "train": [
+    "{py}",
+    "-W",
+    "ignore",
+    "-m",
+    "perceiver.scripts.segmentation.train_perceiver_unet",
+    "--data-dir",
+    "{data}",
+    "--run-dir",
+    "{run_dir}",
+    "--iterations",
+    "100000",
+    "--aug-json",
+    "{\"p_brightness\": 0.3, \"brightness_range\": [0.7, 1.3], \"p_contrast\": 0.3, \"contrast_range\": [0.65, 1.5], \"p_noise\": 0.2, \"p_shift\": 0.2, \"p_bias_field\": 0.2, \"p_intensity_curve\": 0.2}",
+    "--extend-iterations",
+    "50000"
+   ]
+  },
+  {
    "name": "nnunet_resencm",
    "note": "reference: nnU-Net v2 ResEnc M, 3d_fullres, 1000 epochs, official AMOS split",
    "train": [
