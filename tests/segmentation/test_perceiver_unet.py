@@ -89,3 +89,16 @@ def test_metrics_dice_and_hd95():
     d = dice_per_class(p, t, 3)
     assert abs(d[0] - 0.8) < 1e-9 and np.isnan(d[1])
     assert abs(hd95(p == 1, t == 1, (1.0, 1.0, 0.5)) - 1.0) < 1e-6  # 2 voxels shift at 0.5 mm
+
+
+def test_surface_metrics_nsd():
+    from perceiver.model.segmentation.metrics import surface_metrics
+
+    t = np.zeros((30, 30, 30), bool)
+    t[5:25, 5:25, 5:25] = True
+    assert surface_metrics(t, t, (1.0, 1.0, 1.0)) == (0.0, 1.0)
+    shifted = np.roll(t, 3, axis=2)  # 3 mm shift: the two faces across the shift leave a 1 mm tolerance, all within 3 mm
+    hd, nsd1 = surface_metrics(shifted, t, (1.0, 1.0, 1.0), 1.0)
+    _, nsd3 = surface_metrics(shifted, t, (1.0, 1.0, 1.0), 3.0)
+    assert hd == 3.0 and 0.5 < nsd1 < 0.8 and nsd3 == 1.0  # faces parallel to the shift still touch
+    assert surface_metrics(t, np.zeros_like(t), (1.0, 1.0, 1.0))[1] == 0.0

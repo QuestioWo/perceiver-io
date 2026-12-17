@@ -5,7 +5,7 @@
         --raw-dir /mnt/d/datasets/amos22 [--split val] [--hd95] [--save-predictions DIR]
 
 Predictions are made on the preprocessed grid (sliding window), mapped back to each original scan and compared
-with the original label files: per-organ Dice (and HD95 in mm with --hd95), summarised for CT, MRI and all.
+with the original label files: per-organ Dice (and HD95 in mm plus normalised surface Dice with --hd95), summarised for CT, MRI and all.
 For the unlabelled test split use --split test --save-predictions DIR (no metrics) to produce submission files.
 """
 
@@ -21,7 +21,7 @@ import SimpleITK as sitk
 import torch
 
 from perceiver.data.segmentation.amos import AMOS_LABELS, NUM_CLASSES, load_dataset_index, normalise, probabilities_to_original
-from perceiver.model.segmentation.metrics import dice_per_class, hd95
+from perceiver.model.segmentation.metrics import dice_per_class, surface_metrics
 from perceiver.model.segmentation.perceiver_unet import PerceiverUNet, PerceiverUNetConfig
 from perceiver.model.segmentation.sliding_window import sliding_window_inference
 
@@ -51,22 +51,24 @@ def raw_paths(raw_dir: str):
     return out
 
 
-def score_case(cid, modality, pred_img, label_path, want_hd95, save_dir):
+def score_case(cid, modality, pred_img, label_path, want_surface, save_dir, nsd_tolerance=1.0):
     if save_dir:
         sitk.WriteImage(pred_img, os.path.join(save_dir, f"{cid}.nii.gz"), useCompression=True)
     if label_path is None:
-        return cid, modality, None, None
+        return cid, modality, None, None, None
     gt_img = sitk.ReadImage(label_path, sitk.sitkUInt8)
     gt = sitk.GetArrayFromImage(gt_img)
     gt[gt >= NUM_CLASSES] = 0
     pred = sitk.GetArrayFromImage(pred_img)
     exclude = ()
     dice = dice_per_class(pred, gt, NUM_CLASSES, exclude)
-    hds = None
-    if want_hd95:
+    hds = nsd = None
+    if want_surface:
         spacing_zyx = gt_img.GetSpacing()[::-1]
-        hds = np.array([np.nan if c in exclude else hd95(pred == c, gt == c, spacing_zyx) for c in range(1, NUM_CLASSES)])
-    return cid, modality, dice, hds
+        sm = np.array([(np.nan, np.nan) if c in exclude else surface_metrics(pred == c, gt == c, spacing_zyx, nsd_tolerance)
+                       for c in range(1, NUM_CLASSES)])
+        hds, nsd = sm[:, 0], sm[:, 1]
+    return cid, modality, dice, hds, nsd
 
 
 def main():
@@ -79,7 +81,9 @@ def main():
     p.add_argument("--modalities", nargs="+", default=["ct", "mri"])
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--step", type=float, default=0.5, help="sliding window step as a fraction of the patch")
-    p.add_argument("--hd95", action="store_true")
+    p.add_argument("--hd95", action="store_true", help="also compute HD95 and normalised surface Dice (NSD)")
+    p.add_argument("--nsd-tolerance", type=float, default=1.0,
+                   help="NSD tolerance in mm (AMOS does not document its value; 1 mm as in FLARE21, whose ranking it uses)")
     p.add_argument("--save-predictions", default=None)
     args = p.parse_args()
 
@@ -124,7 +128,8 @@ def main():
         pred_img = probabilities_to_original(probs, meta, reference_image(image_path))
         del probs
         torch.cuda.empty_cache()
-        futures.append(pool.submit(score_case, cid, modality, pred_img, label_path, args.hd95, args.save_predictions))
+        futures.append(pool.submit(score_case, cid, modality, pred_img, label_path, args.hd95, args.save_predictions,
+                                   args.nsd_tolerance))
         print(f"  {i}/{len(entries)} {cid} ({time.time() - t0:.0f}s)", flush=True)
 
     rows = [f.result() for f in futures]
@@ -138,10 +143,11 @@ def main():
     with open(os.path.join(out_dir, "per_case.csv"), "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["case_id", "modality", "metric"] + names)
-        for cid, modality, dice, hds in scored:
+        for cid, modality, dice, hds, nsd in scored:
             w.writerow([cid, modality, "dice"] + [f"{v:.4f}" for v in dice])
             if hds is not None:
                 w.writerow([cid, modality, "hd95_mm"] + [f"{v:.2f}" for v in hds])
+                w.writerow([cid, modality, f"nsd_{args.nsd_tolerance:g}mm"] + [f"{v:.4f}" for v in nsd])
 
     summary = {"checkpoint": ckpt_path, "iteration": ckpt.get("iteration"), "split": args.split}
     for group in ("all", "ct", "mri"):
@@ -157,6 +163,11 @@ def main():
             hpc = np.nanmean(h, axis=0)
             summary[group]["hd95_mm_macro"] = float(np.nanmean(hpc))
             summary[group]["hd95_mm_per_class"] = dict(zip(names, [round(float(v), 2) for v in hpc]))
+            n = np.nanmean(np.array([r[4] for r in sel]), axis=0)
+            summary[group]["nsd_tolerance_mm"] = args.nsd_tolerance
+            summary[group]["nsd_macro"] = float(np.nanmean(n))
+            summary[group]["nsd_per_class"] = dict(zip(names, [round(float(v), 4) for v in n]))
+            summary[group]["mean_dsc_nsd"] = (summary[group]["dice_macro"] + summary[group]["nsd_macro"]) / 2
     with open(os.path.join(out_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)
 
@@ -167,6 +178,8 @@ def main():
     print(f"{'macro Dice':22s} " + " ".join(f"{summary[g]['dice_macro']:7.4f}" for g in ("all", "ct", "mri") if g in summary))
     if args.hd95:
         print(f"{'macro HD95 (mm)':22s} " + " ".join(f"{summary[g]['hd95_mm_macro']:7.2f}" for g in ("all", "ct", "mri") if g in summary))
+        print(f"{'macro NSD':22s} " + " ".join(f"{summary[g]['nsd_macro']:7.4f}" for g in ("all", "ct", "mri") if g in summary))
+        print(f"{'mean(DSC, NSD)':22s} " + " ".join(f"{summary[g]['mean_dsc_nsd']:7.4f}" for g in ("all", "ct", "mri") if g in summary))
     print(f"\nwritten to {out_dir} ({time.time() - t0:.0f}s)")
 
 

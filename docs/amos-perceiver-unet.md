@@ -133,7 +133,20 @@ Tests: `.venv/bin/python -m pytest tests/segmentation`.
 
 ## Reference points (AMOS22)
 
-* 2023 dissertation model: Dice 0.0114 (leaderboard test set), 0.022 (validation).
+Public post-challenge leaderboards on grand-challenge.org (test set, ranked by mean of DSC and NSD), as of
+December 2026:
+
+| leaderboard | 1st place DSC / NSD | 10th place DSC / NSD | 2023 dissertation entry |
+|---|---|---|---|
+| CT & MRI (240 test scans) | 0.899 / 0.820 | 0.855 / 0.744 | 15th of 15: DSC 0.016, NSD 0.007 (mean 0.0114) |
+| CT only (200 test scans) | 0.918 / 0.841 | 0.911 / 0.832 | 45th of 47: DSC 0.079, NSD 0.021 (mean 0.0496) |
+
+The original challenge (Aug 2022) was won in both tasks by team Organoids (DKFZ, nnU-Net extensions).
+`evaluate_perceiver_unet.py --hd95` also reports NSD; AMOS does not document its tolerance, 1 mm is assumed
+(as in FLARE21, whose ranking scheme AMOS uses), so treat the NSD comparison as approximate.
+
+
+* 2023 dissertation model: leaderboard mean(DSC, NSD) 0.0114 (DSC 0.016), 0.022 Dice on its own held-out split.
 * nnU-Net and its residual-encoder variants: Dice about 0.915-0.926 on AMOS22 (nnU-Net Revisited, MICCAI 2024,
   5-fold cross-validation, full resolution). The 1.5 mm grid used here costs some accuracy on thin structures
   (adrenal glands, esophagus) in exchange for 192 mm patches that fit a 12 GB GPU.
