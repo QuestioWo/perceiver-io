@@ -99,6 +99,13 @@ def score_case(cid, modality, pred_img, label_path, want_surface, save_dir, nsd_
     return cid, modality, dice, hds, nsd
 
 
+def _score_and_cache(cid, modality, pred_img, label_path, args, cache_path, key):
+    row = score_case(cid, modality, pred_img, label_path, args.hd95, args.save_predictions, args.nsd_tolerance)
+    if row[2] is not None:
+        save_cached(cache_path, key, row)
+    return row
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--run-dir", required=True)
@@ -114,16 +121,22 @@ def main():
                    help="NSD tolerance in mm (AMOS does not document its value; 1 mm as in FLARE21, whose ranking it uses)")
     p.add_argument("--save-predictions", default=None)
     p.add_argument("--out-name", default=None, help="results folder inside the run dir (default eval_<split>)")
+    p.add_argument("--predictions-dir", default=None,
+                   help="score existing <case_id>.nii.gz label predictions (e.g. nnU-Net) instead of running a model")
     args = p.parse_args()
 
-    ckpt_path = args.checkpoint or os.path.join(args.run_dir, "best.pt")
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    cfg = PerceiverUNetConfig.from_dict(ckpt["model_config"])
-    with open(os.path.join(args.run_dir, "config.json")) as f:
-        patch = tuple(json.load(f)["args"]["patch_size"])
-    model = PerceiverUNet(cfg).cuda().eval()
-    model.load_state_dict(ckpt["model"])
-    print(f"checkpoint {ckpt_path} (iteration {ckpt.get('iteration')}), patch {patch}", flush=True)
+    if args.predictions_dir:
+        ckpt_path, ckpt, model = os.path.abspath(args.predictions_dir), {"iteration": None}, None
+        print(f"scoring predictions in {ckpt_path}", flush=True)
+    else:
+        ckpt_path = args.checkpoint or os.path.join(args.run_dir, "best.pt")
+        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        cfg = PerceiverUNetConfig.from_dict(ckpt["model_config"])
+        with open(os.path.join(args.run_dir, "config.json")) as f:
+            patch = tuple(json.load(f)["args"]["patch_size"])
+        model = PerceiverUNet(cfg).cuda().eval()
+        model.load_state_dict(ckpt["model"])
+        print(f"checkpoint {ckpt_path} (iteration {ckpt.get('iteration')}), patch {patch}", flush=True)
 
     index = load_dataset_index(args.data_dir)
     entries = [e for e in index["cases"] if e["split"] == args.split and e["modality"] in args.modalities]
@@ -148,6 +161,13 @@ def main():
         if row is not None:
             cached_rows.append(row)
             continue
+        image_path, label_path = paths[cid]
+        if model is None:
+            pred_img = sitk.ReadImage(os.path.join(args.predictions_dir, f"{cid}.nii.gz"), sitk.sitkUInt8)
+            futures.append(pool.submit(lambda cid=cid, modality=modality, pred_img=pred_img, label_path=label_path,
+                                       cache_path=cache_path: _score_and_cache(cid, modality, pred_img, label_path,
+                                                                               args, cache_path, key)))
+            continue
         with np.load(os.path.join(args.data_dir, "cases", f"{cid}.npz")) as z:
             image = normalise(z["image"], modality, index["ct_normalisation"])
         with open(os.path.join(args.data_dir, "cases", f"{cid}.json")) as f:
@@ -162,17 +182,12 @@ def main():
                                           pad_value=float(image.min()))
         probs = torch.softmax(logits.float(), dim=0).half()
         del logits, x
-        image_path, label_path = paths[cid]
         pred_img = probabilities_to_original(probs, meta, reference_image(image_path))
         del probs
         torch.cuda.empty_cache()
-        def job(cid=cid, modality=modality, pred_img=pred_img, label_path=label_path, cache_path=cache_path):
-            row = score_case(cid, modality, pred_img, label_path, args.hd95, args.save_predictions, args.nsd_tolerance)
-            if row[2] is not None:
-                save_cached(cache_path, key, row)
-            return row
-
-        futures.append(pool.submit(job))
+        futures.append(pool.submit(lambda cid=cid, modality=modality, pred_img=pred_img, label_path=label_path,
+                                   cache_path=cache_path: _score_and_cache(cid, modality, pred_img, label_path, args,
+                                                                           cache_path, key)))
         print(f"  {i}/{len(entries)} {cid} ({time.time() - t0:.0f}s)", flush=True)
 
     if cached_rows:

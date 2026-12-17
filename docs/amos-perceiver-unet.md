@@ -146,6 +146,39 @@ archive's `labelsTs` folder is empty: test-set scores need the AMOS leaderboard 
 
 Tests: `.venv/bin/python -m pytest tests/segmentation`.
 
+## Experiment plan (jobs.json)
+
+| # | job | question |
+|---|---|---|
+| 1 | `perceiver_unet_100000` | Perceiver U-Net, recipe v1 |
+| 2 | `conv_unet_100000` | what does the Perceiver add? (same network without it) |
+| 3 | `pu_mirror_swap_100000` | does left-right mirroring help, naming kidneys/adrenals by side of the body (labels swapped)? |
+| 4 | `pu_mirror_noswap_100000` | ... or naming them by anatomy (labels not swapped, as nnU-Net does)? |
+| 5 | `pu_posquery_100000` | decoder queries built from position only (image-independent, as the 2023 model's) vs from features |
+| 6 | `pu_bottleneck_100000` | Perceiver only at the 8^3 bottleneck vs at three scales |
+| 7 | `nnunet_resencm` | reference: nnU-Net v2 ResEnc M (official code, 3d_fullres, 1000 epochs, same split) |
+| 8 | (to add) 2023 slab model | the dissertation architecture with the misalignment fixed (2023 preprocessing) |
+
+Then: a future-work write-up from these results (`docs/amos-future-work.md`) and training of the resulting models.
+
+Notes on choices:
+* Translation is already part of training: every patch is cut at a random position (a third centred on a random
+  organ voxel), and the Perceiver's position encoding is relative to the patch, so the network cannot learn an
+  average organ position (the 2023 model's failure mode, through its learned per-voxel output queries).
+* Mirroring is off in recipe v1 because AMOS has left/right classes; jobs 3-4 test the two consistent ways to
+  mirror. Either way real scans satisfy both naming rules; mirroring removes one of the two cues.
+* Loss: cross-entropy + batch soft Dice with deep supervision (nnU-Net's), unchanged. The organs that lag
+  (adrenal glands, oesophagus, gallbladder, duodenum) are small; per-organ validation Dice is in TensorBoard.
+
+### nnU-Net reference setup
+
+`~/code/nnunet-amos` (own venv: nnunetv2 2.8.1, torch 2.14 cu130); raw dataset = symlinks
+(`scripts/amos/nnunet_setup.py`), preprocessed data on `C:\datasets\nnunet_preprocessed`, results inside the job's
+run dir. One fold reproduces the official split (train 240 / validate 120). CT and MRI share one channel, so every
+scan is z-scored individually. `scripts/amos/nnunet/nnUNetTrainer_AMOSQueue.py` is the default trainer with a
+checkpoint every 5 epochs and on SIGTERM, so the queue can pause it. Its validation predictions are scored with the
+same code as the other models (`evaluate_perceiver_unet.py --predictions-dir`).
+
 ## Reference points (AMOS22)
 
 Public post-challenge leaderboards on grand-challenge.org (test set, ranked by mean of DSC and NSD), as of

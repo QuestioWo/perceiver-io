@@ -1,30 +1,167 @@
 {
-  "settings": {
-    "data": "/mnt/c/datasets/amos22_prep_1.5mm",
-    "raw": "/mnt/d/datasets/amos22",
-    "runs": "/mnt/d/ml_runs/perceiver-amos",
-    "default_eval": ["{py}", "-W", "ignore", "-m", "perceiver.scripts.segmentation.evaluate_perceiver_unet",
-                     "--run-dir", "{run_dir}", "--checkpoint", "{run_dir}/last.pt", "--data-dir", "{data}",
-                     "--raw-dir", "{raw}", "--hd95"]
-  },
-  "jobs": [
-    {"name": "perceiver_unet_100000", "note": "Perceiver U-Net, recipe v1 (baseline)",
-     "train": ["{py}", "-W", "ignore", "-m", "perceiver.scripts.segmentation.train_perceiver_unet",
-               "--data-dir", "{data}", "--run-dir", "{run_dir}", "--iterations", "100000"]},
-    {"name": "conv_unet_100000", "note": "ablation: no Perceiver (plain residual U-Net)",
-     "train": ["{py}", "-W", "ignore", "-m", "perceiver.scripts.segmentation.train_perceiver_unet",
-               "--data-dir", "{data}", "--run-dir", "{run_dir}", "--iterations", "100000", "--no-perceiver"]},
-    {"name": "pu_mirror_100000", "note": "tweak: left-right mirroring (p=0.5) with left/right label swap",
-     "train": ["{py}", "-W", "ignore", "-m", "perceiver.scripts.segmentation.train_perceiver_unet",
-               "--data-dir", "{data}", "--run-dir", "{run_dir}", "--iterations", "100000",
-               "--mirror-p", "0", "0", "0.5"]},
-    {"name": "pu_posquery_100000", "note": "ablation: decoder queries from position only (2023-style, image-independent)",
-     "train": ["{py}", "-W", "ignore", "-m", "perceiver.scripts.segmentation.train_perceiver_unet",
-               "--data-dir", "{data}", "--run-dir", "{run_dir}", "--iterations", "100000",
-               "--model-json", "{\"write_query\": \"position\"}"]},
-    {"name": "pu_bottleneck_100000", "note": "ablation: Perceiver reads/writes only at the bottleneck (8^3)",
-     "train": ["{py}", "-W", "ignore", "-m", "perceiver.scripts.segmentation.train_perceiver_unet",
-               "--data-dir", "{data}", "--run-dir", "{run_dir}", "--iterations", "100000",
-               "--model-json", "{\"read_stages\": [4], \"write_stages\": [4]}"]}
+ "settings": {
+  "data": "/mnt/c/datasets/amos22_prep_1.5mm",
+  "raw": "/mnt/d/datasets/amos22",
+  "runs": "/mnt/d/ml_runs/perceiver-amos",
+  "default_eval": [
+   "{py}",
+   "-W",
+   "ignore",
+   "-m",
+   "perceiver.scripts.segmentation.evaluate_perceiver_unet",
+   "--run-dir",
+   "{run_dir}",
+   "--checkpoint",
+   "{run_dir}/last.pt",
+   "--data-dir",
+   "{data}",
+   "--raw-dir",
+   "{raw}",
+   "--hd95"
   ]
+ },
+ "jobs": [
+  {
+   "name": "perceiver_unet_100000",
+   "note": "Perceiver U-Net, recipe v1 (baseline)",
+   "train": [
+    "{py}",
+    "-W",
+    "ignore",
+    "-m",
+    "perceiver.scripts.segmentation.train_perceiver_unet",
+    "--data-dir",
+    "{data}",
+    "--run-dir",
+    "{run_dir}",
+    "--iterations",
+    "100000"
+   ]
+  },
+  {
+   "name": "conv_unet_100000",
+   "note": "ablation: no Perceiver (plain residual U-Net)",
+   "train": [
+    "{py}",
+    "-W",
+    "ignore",
+    "-m",
+    "perceiver.scripts.segmentation.train_perceiver_unet",
+    "--data-dir",
+    "{data}",
+    "--run-dir",
+    "{run_dir}",
+    "--iterations",
+    "100000",
+    "--no-perceiver"
+   ]
+  },
+  {
+   "name": "pu_mirror_swap_100000",
+   "note": "tweak: left-right mirroring (p=0.5), left/right labels swapped (side-of-body naming)",
+   "train": [
+    "{py}",
+    "-W",
+    "ignore",
+    "-m",
+    "perceiver.scripts.segmentation.train_perceiver_unet",
+    "--data-dir",
+    "{data}",
+    "--run-dir",
+    "{run_dir}",
+    "--iterations",
+    "100000",
+    "--mirror-p",
+    "0",
+    "0",
+    "0.5"
+   ]
+  },
+  {
+   "name": "pu_mirror_noswap_100000",
+   "note": "tweak: left-right mirroring (p=0.5), labels not swapped (nnU-Net style)",
+   "train": [
+    "{py}",
+    "-W",
+    "ignore",
+    "-m",
+    "perceiver.scripts.segmentation.train_perceiver_unet",
+    "--data-dir",
+    "{data}",
+    "--run-dir",
+    "{run_dir}",
+    "--iterations",
+    "100000",
+    "--mirror-p",
+    "0",
+    "0",
+    "0.5",
+    "--aug-json",
+    "{\"lr_swap_pairs\": []}"
+   ]
+  },
+  {
+   "name": "pu_posquery_100000",
+   "note": "ablation: decoder queries from position only (2023-style, image-independent)",
+   "train": [
+    "{py}",
+    "-W",
+    "ignore",
+    "-m",
+    "perceiver.scripts.segmentation.train_perceiver_unet",
+    "--data-dir",
+    "{data}",
+    "--run-dir",
+    "{run_dir}",
+    "--iterations",
+    "100000",
+    "--model-json",
+    "{\"write_query\": \"position\"}"
+   ]
+  },
+  {
+   "name": "pu_bottleneck_100000",
+   "note": "ablation: Perceiver reads/writes only at the bottleneck (8^3)",
+   "train": [
+    "{py}",
+    "-W",
+    "ignore",
+    "-m",
+    "perceiver.scripts.segmentation.train_perceiver_unet",
+    "--data-dir",
+    "{data}",
+    "--run-dir",
+    "{run_dir}",
+    "--iterations",
+    "100000",
+    "--model-json",
+    "{\"read_stages\": [4], \"write_stages\": [4]}"
+   ]
+  },
+  {
+   "name": "nnunet_resencm",
+   "note": "reference: nnU-Net v2 ResEnc M, 3d_fullres, 1000 epochs, official AMOS split",
+   "train": [
+    "bash",
+    "scripts/amos/nnunet_train.sh",
+    "{run_dir}"
+   ],
+   "eval": [
+    "{py}",
+    "-W",
+    "ignore",
+    "-m",
+    "perceiver.scripts.segmentation.evaluate_perceiver_unet",
+    "--predictions-dir",
+    "{run_dir}/nnUNet_results/Dataset722_AMOS22/nnUNetTrainer_AMOSQueue__nnUNetResEncUNetMPlans__3d_fullres/fold_0/validation",
+    "--run-dir",
+    "{run_dir}",
+    "--data-dir",
+    "{data}",
+    "--raw-dir",
+    "{raw}",
+    "--hd95"
+   ]
+  }
+ ]
 }
