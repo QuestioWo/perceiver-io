@@ -179,6 +179,10 @@ scan is z-scored individually. `scripts/amos/nnunet/nnUNetTrainer_AMOSQueue.py` 
 checkpoint every 5 epochs and on SIGTERM, so the queue can pause it. Its validation predictions are scored with the
 same code as the other models (`evaluate_perceiver_unet.py --predictions-dir`).
 
+Plan chosen by nnU-Net (ResEnc M planner): 2.0 x 0.71 x 0.71 mm spacing (median scan 225 x 560 x 562 voxels),
+patch 64 x 160 x 160, batch 2. Preprocessed data: 39 GB on `C:` (blosc2; random patch reads ~70 ms per worker
+through WSL, far faster than training needs). Preprocessing needs ~9 GB RAM per worker: use `-np 2`.
+
 ## Reference points (AMOS22)
 
 Public post-challenge leaderboards on grand-challenge.org (test set, ranked by mean of DSC and NSD), as of
