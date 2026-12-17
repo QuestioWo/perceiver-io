@@ -19,7 +19,7 @@ from dataclasses import asdict
 import numpy as np
 import torch
 
-from perceiver.data.segmentation.amos import NUM_CLASSES, RandomPatchDataset, load_cases
+from perceiver.data.segmentation.amos import AMOS_LABELS, NUM_CLASSES, RandomPatchDataset, load_cases
 from perceiver.data.segmentation.gpu_augment import AugmentConfig, augment_batch
 from perceiver.model.segmentation.losses import DeepSupervisionLoss, DiceCELoss
 from perceiver.model.segmentation.perceiver_unet import PerceiverUNet, PerceiverUNetConfig
@@ -50,6 +50,10 @@ def parse_args(argv=None):
     p.add_argument("--max-minutes", type=float, default=None, help="stop (with checkpoint) after this long")
     p.add_argument("--no-perceiver", action="store_true", help="ablation: plain residual U-Net")
     p.add_argument("--model-json", default=None, help="JSON dict overriding PerceiverUNetConfig fields")
+    p.add_argument("--mirror-p", type=float, nargs=3, default=(0.0, 0.0, 0.0), metavar=("Z", "Y", "X"),
+                   help="mirroring probability per axis; x is left-right and swaps left/right organ labels")
+    p.add_argument("--aug-json", default=None, help="JSON dict overriding AugmentConfig fields")
+    p.add_argument("--pin-memory", action="store_true", help="pinned host memory for batches (off: see docs)")
     return p.parse_args(argv)
 
 
@@ -158,10 +162,13 @@ def main(argv=None):
     dataset = RandomPatchDataset(train_cases, crop, (args.iterations - start_it) * args.batch_size,
                                  args.oversample_fg, seed=args.seed, start=start_it * args.batch_size)
     loader = torch.utils.data.DataLoader(
-        dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=True,
+        dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=args.pin_memory,
         drop_last=True, persistent_workers=args.num_workers > 0, prefetch_factor=4 if args.num_workers > 0 else None,
     )
-    aug_cfg = AugmentConfig()
+    aug_overrides = json.loads(args.aug_json) if args.aug_json else {}
+    aug_overrides.setdefault("p_mirror", tuple(args.mirror_p))
+    aug_cfg = AugmentConfig(**aug_overrides)
+    print(f"augmentation: {aug_cfg}", flush=True)
     loss_fn = DeepSupervisionLoss(DiceCELoss())
     train_fwd = model if args.no_compile else torch.compile(model)
 
@@ -237,6 +244,9 @@ def main(argv=None):
             v["it"] = it
             log({k: val for k, val in v.items() if not isinstance(val, list)})
             log_f.write(json.dumps({"it": it, "val_dice_per_class": v["val_dice_per_class"]}) + "\n")
+            for c, d in enumerate(v["val_dice_per_class"], start=1):
+                if d is not None:
+                    writer.add_scalar(f"val_dice_class/{c:02d}_{AMOS_LABELS[c].replace(' ', '_')}", d, it)
             print(f"[val] it {it} dice {v['val_dice']:.4f} "
                   + " ".join(f"{m} {v[f'val_dice_{m}']:.4f}" for m in ("ct", "mri") if f"val_dice_{m}" in v)
                   + f" ({v['val_seconds']:.0f}s)", flush=True)

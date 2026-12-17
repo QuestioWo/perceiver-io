@@ -178,22 +178,43 @@ def save_case(out_dir: str, case: Dict):
 # ----------------------------------------------------------------------------------------------------------------
 
 
+def _resample_axis(x: torch.Tensor, axis: int, n_out: int, step: float) -> torch.Tensor:
+    """Linear interpolation along one axis at input positions 0, step, 2*step, ... (n_out samples, edge-clamped)."""
+    n_in = x.shape[axis]
+    t = torch.arange(n_out, device=x.device, dtype=torch.float32) * step
+    i0 = t.floor().clamp(0, n_in - 1)
+    w = (t - i0).clamp(0, 1)
+    i0 = i0.long()
+    i1 = (i0 + 1).clamp(max=n_in - 1)
+    shape = [1] * x.ndim
+    shape[axis] = n_out
+    w = w.view(shape).to(x.dtype)
+    return x.index_select(axis, i0) * (1 - w) + x.index_select(axis, i1) * w
+
+
 def probabilities_to_original(probs: torch.Tensor, meta: Dict, reference: sitk.Image, exclude_classes=()) -> sitk.Image:
     """Map (C, z, y, x) class scores on the preprocessed grid to a label image on the original scan grid.
 
-    Resampling is done per class on the GPU (trilinear, then running argmax), the crop is undone, and the
-    LPS-reoriented result is resampled (nearest neighbour, identity transform: grids coincide) onto `reference`.
+    The preprocessed grid shares its first voxel centre with the cropped, LPS-reoriented original grid, so original
+    voxel j along an axis lies at preprocessed index j * original_spacing / prep_spacing. Scores are interpolated
+    there per class on the GPU (separable trilinear, running argmax), the crop is undone, and the reoriented result
+    is resampled (nearest neighbour, identity transform: grids coincide) onto `reference`.
     """
     (z0, z1), (y0, y1), (x0, x1) = meta["crop_zyx"]
     crop_shape = (z1 - z0, y1 - y0, x1 - x0)
+    reoriented_ref = sitk.DICOMOrient(reference, ORIENTATION)
+    sx, sy, sz = reoriented_ref.GetSpacing()
+    px, py, pz = meta["prep_spacing"]
+    steps = (sz / pz, sy / py, sx / px)
     best = torch.full(crop_shape, -float("inf"), device=probs.device, dtype=torch.float16)
     arg = torch.zeros(crop_shape, device=probs.device, dtype=torch.uint8)
     for c in range(probs.shape[0]):
         if c in exclude_classes:
             continue
-        up = torch.nn.functional.interpolate(
-            probs[c][None, None].float(), size=crop_shape, mode="trilinear", align_corners=True
-        )[0, 0].half()
+        up = probs[c].float()
+        for axis in range(3):
+            up = _resample_axis(up, axis, crop_shape[axis], steps[axis])
+        up = up.half()
         better = up > best
         best = torch.where(better, up, best)
         arg[better] = c
@@ -202,7 +223,6 @@ def probabilities_to_original(probs: torch.Tensor, meta: Dict, reference: sitk.I
     full = np.zeros((rz, ry, rx), dtype=np.uint8)
     full[z0:z1, y0:y1, x0:x1] = arg.cpu().numpy()
     pred = sitk.GetImageFromArray(full)
-    reoriented_ref = sitk.DICOMOrient(reference, ORIENTATION)
     pred.CopyInformation(reoriented_ref)
     return sitk.Resample(pred, reference, sitk.Transform(), sitk.sitkNearestNeighbor, 0, sitk.sitkUInt8)
 

@@ -51,6 +51,34 @@ def raw_paths(raw_dir: str):
     return out
 
 
+def _nan_list(a):
+    return None if a is None else [None if np.isnan(v) else float(v) for v in a]
+
+
+def _from_list(a):
+    return None if a is None else np.array([np.nan if v is None else v for v in a], dtype=float)
+
+
+def load_cached(path, key):
+    """Per-case result saved by an earlier (interrupted) run of the same evaluation, or None."""
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        r = json.load(f)
+    if r.get("key") != key:
+        return None
+    return r["case_id"], r["modality"], _from_list(r["dice"]), _from_list(r["hd95"]), _from_list(r["nsd"])
+
+
+def save_cached(path, key, row):
+    cid, modality, dice, hds, nsd = row
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"key": key, "case_id": cid, "modality": modality, "dice": _nan_list(dice), "hd95": _nan_list(hds),
+                   "nsd": _nan_list(nsd)}, f)
+    os.replace(tmp, path)
+
+
 def score_case(cid, modality, pred_img, label_path, want_surface, save_dir, nsd_tolerance=1.0):
     if save_dir:
         sitk.WriteImage(pred_img, os.path.join(save_dir, f"{cid}.nii.gz"), useCompression=True)
@@ -85,6 +113,7 @@ def main():
     p.add_argument("--nsd-tolerance", type=float, default=1.0,
                    help="NSD tolerance in mm (AMOS does not document its value; 1 mm as in FLARE21, whose ranking it uses)")
     p.add_argument("--save-predictions", default=None)
+    p.add_argument("--out-name", default=None, help="results folder inside the run dir (default eval_<split>)")
     args = p.parse_args()
 
     ckpt_path = args.checkpoint or os.path.join(args.run_dir, "best.pt")
@@ -102,14 +131,23 @@ def main():
     paths = raw_paths(args.raw_dir)
     if args.save_predictions:
         os.makedirs(args.save_predictions, exist_ok=True)
-    out_dir = os.path.join(args.run_dir, f"eval_{args.split}")
-    os.makedirs(out_dir, exist_ok=True)
+    out_dir = os.path.join(args.run_dir, args.out_name or f"eval_{args.split}")
+    cache_dir = os.path.join(out_dir, "cases")
+    os.makedirs(cache_dir, exist_ok=True)
+    # cached per-case results are reused only for the same checkpoint and metric settings (resumable evaluation)
+    key = f"{os.path.abspath(ckpt_path)}|{ckpt.get('iteration')}|step={args.step}|surface={args.hd95}|tol={args.nsd_tolerance}"
 
     pool = ThreadPoolExecutor(max_workers=4)
     futures = []
     t0 = time.time()
+    cached_rows = []
     for i, e in enumerate(entries, 1):
         cid, modality = e["case_id"], e["modality"]
+        cache_path = os.path.join(cache_dir, f"{cid}.json")
+        row = None if args.save_predictions else load_cached(cache_path, key)
+        if row is not None:
+            cached_rows.append(row)
+            continue
         with np.load(os.path.join(args.data_dir, "cases", f"{cid}.npz")) as z:
             image = normalise(z["image"], modality, index["ct_normalisation"])
         with open(os.path.join(args.data_dir, "cases", f"{cid}.json")) as f:
@@ -128,11 +166,18 @@ def main():
         pred_img = probabilities_to_original(probs, meta, reference_image(image_path))
         del probs
         torch.cuda.empty_cache()
-        futures.append(pool.submit(score_case, cid, modality, pred_img, label_path, args.hd95, args.save_predictions,
-                                   args.nsd_tolerance))
+        def job(cid=cid, modality=modality, pred_img=pred_img, label_path=label_path, cache_path=cache_path):
+            row = score_case(cid, modality, pred_img, label_path, args.hd95, args.save_predictions, args.nsd_tolerance)
+            if row[2] is not None:
+                save_cached(cache_path, key, row)
+            return row
+
+        futures.append(pool.submit(job))
         print(f"  {i}/{len(entries)} {cid} ({time.time() - t0:.0f}s)", flush=True)
 
-    rows = [f.result() for f in futures]
+    if cached_rows:
+        print(f"  reused {len(cached_rows)} cached case results", flush=True)
+    rows = cached_rows + [f.result() for f in futures]
     pool.shutdown()
     names = [AMOS_LABELS[c] for c in range(1, NUM_CLASSES)]
     scored = [r for r in rows if r[2] is not None]

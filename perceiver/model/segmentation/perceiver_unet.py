@@ -51,6 +51,7 @@ class PerceiverUNetConfig:
     drop_path: float = 0.1
     # recompute conv activations in the backward pass (saves memory, ~25% slower)
     gradient_checkpointing: bool = False
+    write_query: str = "features"  # "features": voxel features + position; "position": position only
 
     def to_dict(self) -> Dict:
         return asdict(self)
@@ -244,7 +245,11 @@ class LatentWrite(nn.Module):
         d = cfg.latent_channels
         pe = num_position_channels(cfg.num_frequency_bands)
         self.num_bands = cfg.num_frequency_bands
-        self.query = nn.Sequential(nn.LayerNorm(channels + pe), nn.Linear(channels + pe, d))
+        self.use_features = cfg.write_query == "features"
+        if cfg.write_query not in ("features", "position"):
+            raise ValueError(f"write_query must be 'features' or 'position', got {cfg.write_query!r}")
+        q_in = channels + pe if self.use_features else pe
+        self.query = nn.Sequential(nn.LayerNorm(q_in), nn.Linear(q_in, d))
         self.attn = Attention(d, d, cfg.num_cross_attention_heads, cfg.dropout)
         self.out = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, channels))
         nn.init.zeros_(self.out[1].weight)
@@ -253,7 +258,10 @@ class LatentWrite(nn.Module):
     def forward(self, f: torch.Tensor, latents: torch.Tensor) -> torch.Tensor:
         b, c, dd, hh, ww = f.shape
         pos = fourier_position_encoding((dd, hh, ww), self.num_bands, f.device, f.dtype)
-        q = self.query(torch.cat([rearrange(f, "b c d h w -> b (d h w) c"), pos.expand(b, -1, -1)], dim=-1))
+        if self.use_features:
+            q = self.query(torch.cat([rearrange(f, "b c d h w -> b (d h w) c"), pos.expand(b, -1, -1)], dim=-1))
+        else:  # ablation: image-independent queries (position only), as the 2023 model's output queries
+            q = self.query(pos).expand(b, -1, -1)
         delta = self.out(self.attn(q, latents))
         return f + rearrange(delta, "b (d h w) c -> b c d h w", d=dd, h=hh, w=ww)
 

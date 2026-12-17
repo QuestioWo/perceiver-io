@@ -80,6 +80,27 @@ def test_preprocess_roundtrip_restores_original_grid(tmp_path):
         assert np.array_equal(sitk.GetArrayFromImage(back), lab), direction
 
 
+def test_roundtrip_with_spacing_change_keeps_slices_aligned(tmp_path):
+    # thick-slice CT (5 mm) resampled to 1.5 mm and back: slabs near the far end must land on the same slices
+    lab = np.zeros((41, 24, 24), np.uint8)
+    lab[30:35, 6:18, 6:18] = 4
+    lab[3:6, 6:18, 6:18] = 9
+    im, lb = sitk.GetImageFromArray((lab * 100.0 - 1000).astype(np.float32)), sitk.GetImageFromArray(lab)
+    for o in (im, lb):
+        o.SetSpacing((0.7, 0.7, 5.0))
+        o.SetOrigin((-3.0, 2.0, 7.0))
+    ip, lp = str(tmp_path / "amos_0002.nii.gz"), str(tmp_path / "amos_0002_label.nii.gz")
+    sitk.WriteImage(im, ip)
+    sitk.WriteImage(lb, lp)
+    case = preprocess_case(ip, lp, target_spacing_xyz=(1.5, 1.5, 1.5))
+    onehot = torch.nn.functional.one_hot(torch.from_numpy(case["label"]).long(), 16).permute(3, 0, 1, 2).float()
+    back = sitk.GetArrayFromImage(probabilities_to_original(onehot, case["meta"], sitk.ReadImage(ip)))
+    for c in (4, 9):  # z extent of every organ is recovered exactly
+        zs = np.nonzero((back == c).any(axis=(1, 2)))[0]
+        assert (zs.min(), zs.max()) == tuple(np.nonzero((lab == c).any(axis=(1, 2)))[0][[0, -1]]), c
+    assert (back == lab).mean() > 0.99
+
+
 def test_metrics_dice_and_hd95():
     from perceiver.model.segmentation.metrics import dice_per_class, hd95
 
@@ -102,3 +123,27 @@ def test_surface_metrics_nsd():
     _, nsd3 = surface_metrics(shifted, t, (1.0, 1.0, 1.0), 3.0)
     assert hd == 3.0 and 0.5 < nsd1 < 0.8 and nsd3 == 1.0  # faces parallel to the shift still touch
     assert surface_metrics(t, np.zeros_like(t), (1.0, 1.0, 1.0))[1] == 0.0
+
+
+def test_left_right_mirror_swaps_left_right_labels():
+    # x (last axis) is left-right; class 2 (right kidney) on the low-x side, 3 (left kidney) on the high-x side
+    img = torch.zeros(2, 1, 8, 8, 16)
+    lbl = torch.zeros(2, 8, 8, 16, dtype=torch.long)
+    lbl[..., 2:6], lbl[..., 10:14] = 2, 3
+    img[..., 2:6] = 1.0
+    off = AugmentConfig(p_rotate=0, p_scale=0, p_mirror=(0.0, 0.0, 0.0))
+    on = AugmentConfig(p_rotate=0, p_scale=0, p_mirror=(0.0, 0.0, 1.0))
+    a_img, a_lbl = spatial_transform(img, lbl, (8, 8, 16), off, train=True)
+    b_img, b_lbl = spatial_transform(img, lbl, (8, 8, 16), on, train=True)
+    assert torch.equal(a_lbl, lbl) and torch.allclose(a_img, img, atol=1e-5)
+    assert torch.allclose(b_img, img.flip(-1), atol=1e-5)  # image mirrored
+    # the mirrored body's right side is the low-x side again, so the swapped labels keep the original layout
+    assert torch.equal(b_lbl, lbl)
+
+
+def test_position_only_write_queries():
+    m = PerceiverUNet(PerceiverUNetConfig(**{**TINY, "write_query": "position"}))
+    x = torch.randn(2, 1, 16, 16, 16)
+    outs = m(x)
+    DeepSupervisionLoss(DiceCELoss())(outs, torch.randint(0, 5, (2, 16, 16, 16))).backward()
+    assert m.write["2"].query[1].weight.shape[1] == 3 + 6 * TINY["num_frequency_bands"]

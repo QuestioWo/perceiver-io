@@ -1,4 +1,5 @@
-"""Batched GPU data augmentation for 3D patches (nnU-Net-like set, minus mirroring).
+"""Batched GPU data augmentation for 3D patches (nnU-Net-like set; mirroring off by default, left-right mirroring
+swaps left/right labels).
 
 Spatial: random rotation and scaling via one `affine_grid` / `grid_sample`, which also crops the larger CPU crop
 down to the training patch. Intensity: Gaussian noise and blur, brightness, contrast, simulated low resolution and
@@ -32,7 +33,9 @@ class AugmentConfig:
     p_gamma: float = 0.3
     gamma_range: Tuple[float, float] = (0.7, 1.5)
     p_gamma_inverted: float = 0.1
-    p_mirror: Tuple[float, float, float] = (0.0, 0.0, 0.0)  # per axis (z, y, x)
+    p_mirror: Tuple[float, float, float] = (0.0, 0.0, 0.0)  # per axis (z, y, x); x is left-right (LPS)
+    # label pairs exchanged when a sample is mirrored left-right (AMOS: kidneys 2/3, adrenal glands 11/12)
+    lr_swap_pairs: Tuple[Tuple[int, int], ...] = ((2, 3), (11, 12))
 
 
 def _uniform(n, lo, hi, device):
@@ -86,7 +89,19 @@ def spatial_transform(image, label, out_size: Sequence[int], cfg: AugmentConfig,
     grid = F.affine_grid(theta, (b, 1, *out_size), align_corners=False)
     img = F.grid_sample(image.float(), grid, mode="bilinear", padding_mode="border", align_corners=False)
     lbl = F.grid_sample(label[:, None].float(), grid, mode="nearest", padding_mode="zeros", align_corners=False)
-    return img, lbl[:, 0].long()
+    lbl = lbl[:, 0].long()
+    if train and cfg.p_mirror[2] > 0 and cfg.lr_swap_pairs:
+        lbl = swap_left_right(lbl, flips[:, 2] < 0, cfg.lr_swap_pairs)
+    return img, lbl
+
+
+def swap_left_right(label: torch.Tensor, which: torch.Tensor, pairs) -> torch.Tensor:
+    """Exchange left/right class indices in the samples selected by boolean `which` (B,)."""
+    lut = torch.arange(256, device=label.device)  # labels come from uint8 volumes
+    for a, b in pairs:
+        lut[a], lut[b] = b, a
+    swapped = lut[label]
+    return torch.where(which.view(-1, *([1] * (label.ndim - 1))), swapped, label)
 
 
 def _gaussian_blur(x: torch.Tensor, sigma: float) -> torch.Tensor:
