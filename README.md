@@ -1,5 +1,9 @@
 # Perceiver, Perceiver IO and Perceiver AR
 
+> **Fork note (2026):** this fork applies Perceiver IO to 3D abdominal organ segmentation (AMOS22). The
+> `modernise-2026` branch ports it to PyTorch 2.14 / Lightning 2, fixes the 2023 slab model and adds a
+> Perceiver U-Net with a patch-based training pipeline: see [docs/amos-perceiver-unet.md](docs/amos-perceiver-unet.md).
+
 This repository is a PyTorch and PyTorch Lightning implementation of
 
 <table>
