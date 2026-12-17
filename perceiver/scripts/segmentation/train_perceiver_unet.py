@@ -263,6 +263,9 @@ def main(argv=None):
 
     writer.close()
     log_f.close()
+    if it < args.iterations:
+        print(f"not finished: iteration {it} of {args.iterations}", flush=True)
+        sys.exit(3)  # lets a queue tell an interrupted run from a finished one
     print(f"done: iteration {it}, best val dice {best:.4f}", flush=True)
 
 

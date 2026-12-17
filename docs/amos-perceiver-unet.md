@@ -1,0 +1,122 @@
+# AMOS22 segmentation: 2026 revisit
+
+This branch (`modernise-2026`) ports the fork to current PyTorch and adds a new model and training pipeline for
+the AMOS22 abdominal multi-organ dataset (CT + MRI, 15 organs). It builds on the 2023 Level 4 project
+"Application of Perceiver IO Network to Abdominal Multi-Class, Multi-Modality Medical Image Segmentation",
+which scored a Dice of 0.0114 on the AMOS22 leaderboard.
+
+## What changed
+
+### Port (all models)
+
+* PyTorch 2.14 (CUDA 13.0 build; RTX 50xx / sm_120 needs CUDA >= 12.8), Lightning 2.6, torchmetrics 1.9,
+  Python 3.12, managed with `uv` (`uv sync --extra legacy`).
+* Attention uses `torch.nn.functional.scaled_dot_product_attention` (fused flash / memory-efficient kernels).
+  The attention matrix is no longer materialised, which matters for Perceiver IO decoders with 10^5-10^6 queries.
+  Verified numerically identical to the previous einsum implementation.
+* `fairscale` (unmaintained) replaced by `torch.utils.checkpoint` for activation checkpointing.
+* bf16 autocast works (the 2023 fp16 runs produced NaNs).
+
+### Fixes to the 2023 slab model (`perceiver/model/segmentation/segmentation.py`)
+
+* **Image/label misalignment.** Since commit `262b6bf` (17 Feb 2023) the slab loop read the *input* from slice 0
+  while the *labels* (and the inference output) were taken from `slabs_start`. Every later run (parameter search,
+  ablations, multi-modality comparison, final full-scan model) therefore trained the network to predict the labels
+  of slices `slabs_start..` from the image `slabs_start` slices above them (80 slices for the partial runs, 40 for
+  the full-scan model). This alone explains near-zero Dice and the "ghost" organs predicted where there is no
+  scan data. Fixed, with a regression test (`tests/segmentation/test_slab_mapper.py`).
+* **Decoder queries.** The output query array was a free parameter per output voxel (262,144 x 16 = 4.19 M of the
+  4.47 M parameters), i.e. a fixed atlas independent of the image. Queries are now built from the input slab
+  (pixel values + Fourier position) plus a slice embedding (`query_mode="input"`, the default; `"learned"`
+  reproduces 2023).
+* Attention widths: the 2023 configuration used 4 query/key/value channels (2 per head). Defaults in `mapper.py`
+  now use 64-128 (the 2023 dictionary is kept as `DISSERTATION_BASELINE_2023`).
+* Recursive slices are fed back scaled to [0, 1] instead of as raw class indices 0-15.
+
+### New: Perceiver U-Net (`perceiver/model/segmentation/perceiver_unet.py`)
+
+The design proposed as future work in the dissertation: Perceiver IO inside a U-Net.
+
+```
+ patch 128^3 ──► conv stem ─► stage0 (32ch, 128^3) ───────────────────────────────► dec0 ─► logits
+                                stage1 (64ch, 64^3) ────────────────────────► dec1 ──┘
+                                  stage2 (128ch, 32^3) ──┬──────────► dec2 + WRITE ──┘
+                                    stage3 (256ch, 16^3) ┼──► dec3 + WRITE ─┘
+                                      stage4 (320ch, 8^3) ┴► WRITE ─┘
+                                             │ READ (cross-attention, 37k tokens)
+                                             ▼
+                                latent array 256 x 384 ── 6 self-attention layers
+```
+
+* **Read**: 256 latents cross-attend to the voxel tokens of encoder stages 2-4 (features + 3D Fourier
+  position, per-scale embedding), then 6 latent self-attention layers. Linear in the number of tokens.
+* **Write**: at decoder stages 4, 3, 2 every voxel queries the latents with its own features and position
+  (input-conditioned Perceiver IO output queries) and adds the projected answer to its features. The projection is
+  zero-initialised, so training starts from a plain U-Net and learns how much global context to use.
+* Residual conv encoder/decoder with instance norm and deep supervision (4 output scales).
+* 42.3 M parameters; `--no-perceiver` gives the same network without the latent memory (27.1 M), the ablation
+  baseline.
+
+Measured on an RTX 5070 (12 GB), 128^3 patches, batch 2, bf16: 287 ms/iteration with `torch.compile`
+(345 ms without), 7.5-9 GB. The Perceiver adds ~2% time over the conv-only network. Reading/writing at stage 1
+(64^3 = 262k tokens) does not fit in 12 GB.
+
+### New: data pipeline and training (`perceiver/data/segmentation/amos.py`, `gpu_augment.py`)
+
+Replaces affine co-registration to a template + resize to 256x256x220 + per-scan min-max scaling with:
+
+* reorientation to LPS, crop to the body, resampling to 1.5 mm isotropic (B-spline images, label-linear labels);
+* CT kept in HU and normalised with training-set foreground statistics (clip 0.5/99.5 percentiles, z-score);
+  MRI z-scored per scan inside the body;
+* exact inverse mapping of predictions to the original scan grid (tested for flipped/permuted orientations);
+* random 128^3 patches with 1/3 foreground oversampling; batched GPU augmentation (rotation, scaling, noise,
+  blur, brightness, contrast, simulated low resolution, gamma; no mirroring because of left/right classes);
+* loss: cross-entropy + soft Dice (equal weights, batch Dice, background excluded), deep supervision;
+* AdamW, linear warm-up then poly decay, gradient clipping, bf16, `torch.compile`;
+* sliding-window validation on a fixed CT+MRI subset during training; resumable atomic checkpoints;
+* official AMOS split: train on `training` (200 CT + 40 MRI), evaluate on `validation` (100 CT + 20 MRI).
+  The 2023 runs trained on 70% of `training` only.
+
+## Running
+
+Large data lives on the Windows drives, not in the WSL disk image:
+
+| what | where |
+|---|---|
+| downloaded archive (24.2 GB, includes unlabelled test images) | `C:\datasets\amos22\amos22.zip` |
+| extracted labelled data (`imagesTr/Va`, `labelsTr/Va`, `dataset.json`) | `D:\datasets\amos22` (`/mnt/d/datasets/amos22`) |
+| preprocessed cache | `C:\datasets\amos22_prep_1.5mm` (`/mnt/c/datasets/amos22_prep_1.5mm`) |
+| runs (checkpoints, TensorBoard, metrics) | `D:\ml_runs\perceiver-amos` (`/mnt/d/ml_runs/perceiver-amos`) |
+
+```bash
+uv sync --extra legacy                     # environment (.venv)
+
+# 1. preprocess (about 10-20 min with 8 workers)
+.venv/bin/python -m perceiver.scripts.segmentation.preprocess_amos \
+    --raw-dir /mnt/d/datasets/amos22 --out-dir /mnt/c/datasets/amos22_prep_1.5mm --workers 8
+
+# 2. train (resumes automatically; Ctrl-C / SIGTERM saves a checkpoint)
+.venv/bin/python -m perceiver.scripts.segmentation.train_perceiver_unet \
+    --data-dir /mnt/c/datasets/amos22_prep_1.5mm --run-dir /mnt/d/ml_runs/perceiver-amos/pu_100k --iterations 100000
+#    ablation: same with --no-perceiver and another --run-dir
+
+# 3. evaluate on the official validation split in original geometry
+.venv/bin/python -m perceiver.scripts.segmentation.evaluate_perceiver_unet \
+    --run-dir /mnt/d/ml_runs/perceiver-amos/pu_100k --data-dir /mnt/c/datasets/amos22_prep_1.5mm \
+    --raw-dir /mnt/d/datasets/amos22 --hd95
+
+# progress
+.venv/bin/tensorboard --logdir /mnt/d/ml_runs/perceiver-amos
+```
+
+`scripts/amos/run_queue.sh` runs training and evaluation for the Perceiver U-Net and the conv-only ablation one
+after the other.
+
+Tests: `.venv/bin/python -m pytest tests/segmentation`.
+
+## Reference points (AMOS22)
+
+* 2023 dissertation model: Dice 0.0114 (leaderboard test set), 0.022 (validation).
+* nnU-Net and its residual-encoder variants: Dice about 0.915-0.926 on AMOS22 (nnU-Net Revisited, MICCAI 2024,
+  5-fold cross-validation, full resolution). The 1.5 mm grid used here costs some accuracy on thin structures
+  (adrenal glands, esophagus) in exchange for 192 mm patches that fit a 12 GB GPU.
