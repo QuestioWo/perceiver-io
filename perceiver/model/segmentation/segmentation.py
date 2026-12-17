@@ -243,6 +243,9 @@ class LitSegmentationMapper(LitMapper):
 
 		self.slabs_start = self.hparams.slabs_start
 		self.slabs_depth = self.hparams.slabs_depth
+		# legacy_input_offset_bug=True reproduces the 2023 runs (inputs read from slice 0, labels from slabs_start),
+		# for measuring what the misalignment cost; keep False otherwise
+		self.input_offset = 0 if self.hparams.get("legacy_input_offset_bug", False) else self.slabs_start
 
 		encoder.image_shape = (IMAGE_SIZE[1], IMAGE_SIZE[2], self.slabs_size+self.recursive_slices)
 		decoder.num_output_queries = (IMAGE_SIZE[1] * IMAGE_SIZE[2] * self.slabs_size)
@@ -294,7 +297,7 @@ class LitSegmentationMapper(LitMapper):
 			# start/end index the slabs_depth-sized output; the input must be read from the same slices as the
 			# labels, i.e. offset by slabs_start (since commit 262b6bf inputs were read from slice 0 while labels
 			# were cropped from slabs_start, misaligning image and label by slabs_start slices)
-			current_inputs[:,:,:,self.recursive_slices:(self.slabs_size+self.recursive_slices)] = x[:,:,:,self.slabs_start+start_location:self.slabs_start+end_location]
+			current_inputs[:,:,:,self.recursive_slices:(self.slabs_size+self.recursive_slices)] = x[:,:,:,self.input_offset+start_location:self.input_offset+end_location]
 
 			logits: torch.Tensor = None
 			if self.training and torch.is_grad_enabled() :

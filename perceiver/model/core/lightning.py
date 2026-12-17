@@ -18,6 +18,7 @@ class LitModel(pl.LightningModule):
         slabs_size: int = 0,
         slabs_depth: int = 0,
         slabs_start: int = 0,
+        legacy_input_offset_bug: bool = False,
         activation_checkpointing: bool = False,
         activation_offloading: bool = False,
         params: Optional[str] = None,

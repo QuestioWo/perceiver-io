@@ -157,7 +157,9 @@ Tests: `.venv/bin/python -m pytest tests/segmentation`.
 | 5 | `pu_posquery_100000` | decoder queries built from position only (image-independent, as the 2023 model's) vs from features |
 | 6 | `pu_bottleneck_100000` | Perceiver only at the 8^3 bottleneck vs at three scales |
 | 7 | `nnunet_resencm` | reference: nnU-Net v2 ResEnc M (official code, 3d_fullres, 1000 epochs, same split) |
-| 8 | (to add) 2023 slab model | the dissertation architecture with the misalignment fixed (2023 preprocessing) |
+| 8 | `slab2023_legacy` | the 2023 dissertation model as it was run (misalignment included), 8 h |
+| 9 | `slab2023_fixed` | ... with the misalignment fixed: what did the bug cost? |
+| 10 | `slab2023_modern` | ... plus usable attention widths, image-conditioned queries, all 240 scans |
 
 Then: a future-work write-up from these results (`docs/amos-future-work.md`) and training of the resulting models.
 
@@ -182,6 +184,29 @@ same code as the other models (`evaluate_perceiver_unet.py --predictions-dir`).
 Plan chosen by nnU-Net (ResEnc M planner): 2.0 x 0.71 x 0.71 mm spacing (median scan 225 x 560 x 562 voxels),
 patch 64 x 160 x 160, batch 2. Preprocessed data: 39 GB on `C:` (blosc2; random patch reads ~70 ms per worker
 through WSL, far faster than training needs). Preprocessing needs ~9 GB RAM per worker: use `-np 2`.
+
+### 2023 slab model jobs (8-10)
+
+The dissertation pipeline, reproduced: `scripts/amos/slab2023_preprocess.py` co-registers every scan to the 2023
+template with the 2023 code (affine mutual-information registration onto a 256 x 256 x 220 grid of 2.14 x 2.14 x
+3.87 mm; 46 s and 3 GB per scan; 360 scans in ~1.5 h with 3 workers; output on `D:\datasets\amos22_slab2023`).
+The 2023 template builder needed ~30 GB of RAM (it upsampled the largest scan to the finest spacing in the dataset
+first), so the same grid is computed directly; a test checks it against the 2023 builder.
+`train_slab2023.py` trains one of three variants for 8 hours of training time (Lightning's Timer, kept across
+pauses), with the 2023 optimiser (AdamW, lr 5e-4), fp32/TF32, one full scan per step. `predict_slab2023.py` maps
+predictions back through each scan's inverse registration and scores them with the same evaluator as the others.
+
+| variant | misalignment | queries / attention widths | training scans |
+|---|---|---|---|
+| `legacy` | yes (inputs 40 slices = 155 mm above their labels) | learned per voxel / 4 channels | 2023 split: 168, all CT |
+| `fixed` | no | learned per voxel / 4 channels | 2023 split: 168, all CT |
+| `modern` | no | from the image / 64-128 channels, dropout 0.1 | all 240 (CT + MRI) |
+
+Two more 2023 findings from setting this up:
+* **The "CT + MRI" model never saw an MRI scan.** The 2023 train split is the first 70% of `dataset.json`'s
+  training list, which is sorted by case id; the 40 MRI scans (ids 500+) all fell into the held-out 30%.
+* **The 2023 template caps accuracy.** Sending ground-truth labels through the template and back (perfect
+  predictions) gives Dice 0.84-0.90 on the first cases, against 0.97 for the 1.5 mm pipeline of the other models.
 
 ## Reference points (AMOS22)
 

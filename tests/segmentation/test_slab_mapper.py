@@ -8,7 +8,7 @@ from perceiver.model.segmentation.segmentation import (
 )
 
 
-def _mapper(query_mode="input", slabs_start=80, slabs_depth=12, recursive_slices=1, overlap_slices=0):
+def _mapper(query_mode="input", slabs_start=80, slabs_depth=12, recursive_slices=1, overlap_slices=0, legacy=False):
     enc = SegmentationEncoderConfig(
         num_frequency_bands=4,
         num_cross_attention_heads=2,
@@ -34,6 +34,7 @@ def _mapper(query_mode="input", slabs_start=80, slabs_depth=12, recursive_slices
         slabs_size=4,
         slabs_depth=slabs_depth,
         slabs_start=slabs_start,
+        legacy_input_offset_bug=legacy,
     )
 
 
@@ -68,3 +69,35 @@ def test_input_conditioned_queries_are_small_and_differentiable():
     assert out.shape == (1, IMAGE_SIZE[1] * IMAGE_SIZE[2] * 4, NUM_CLASSES)
     out.mean().backward()
     assert small.model.decoder.output_adapter.query_proj.weight.grad is not None
+
+
+def test_legacy_flag_reproduces_2023_misalignment():
+    """legacy_input_offset_bug=True feeds slices from 0 while labels start at slabs_start (the 2023 behaviour)."""
+    m = _mapper(slabs_start=80, slabs_depth=12, recursive_slices=0, legacy=True)
+    seen = []
+
+    class FakeModel(torch.nn.Module):
+        def forward(self, slab):
+            seen.append(slab[..., 0].clone())
+            return torch.zeros(slab.shape[0], IMAGE_SIZE[1] * IMAGE_SIZE[2] * 4, NUM_CLASSES)
+
+    m.model = FakeModel()
+    x = torch.arange(IMAGE_SIZE[0], dtype=torch.float32).expand(1, IMAGE_SIZE[1], IMAGE_SIZE[2], -1).clone()
+    y = torch.zeros(1, IMAGE_SIZE[1], IMAGE_SIZE[2], IMAGE_SIZE[0], dtype=torch.uint8)
+    m.eval()
+    with torch.no_grad():
+        m({"image": x, "label": y})
+    assert [int(s[0, 0, 0]) for s in seen] == [0, 4, 8]
+
+
+def test_slab2023_variants():
+    """legacy = 2023 as run (bug, learned queries); fixed differs only by the bug; modern uses the new defaults."""
+    from perceiver.scripts.segmentation.train_slab2023 import TRAIN_SPLIT, VARIANTS
+
+    legacy, fixed, modern = VARIANTS["legacy"], VARIANTS["fixed"], VARIANTS["modern"]
+    assert legacy["model.legacy_input_offset_bug"] and "model.legacy_input_offset_bug" not in fixed
+    assert {k: v for k, v in legacy.items() if k != "model.legacy_input_offset_bug"} == fixed
+    assert fixed["model.decoder.query_mode"] == "learned" and modern["model.decoder.query_mode"] == "input"
+    for v in VARIANTS.values():
+        assert (v["model.slabs_start"], v["model.slabs_depth"], v["model.slabs_size"]) == (40, 140, 4)
+    assert TRAIN_SPLIT == {"legacy": "2023", "fixed": "2023", "modern": "all"}

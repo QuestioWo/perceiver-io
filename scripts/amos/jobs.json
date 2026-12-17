@@ -162,6 +162,78 @@
     "{raw}",
     "--hd95"
    ]
+  },
+  {
+   "name": "slab2023_legacy",
+   "note": "2023 dissertation model as run: full-scan slabs 40-180, learned queries, 40-slice image/label misalignment, 2023 split (168 CT scans), 8 h",
+   "train": [
+    "bash",
+    "-c",
+    "{py} -W ignore scripts/amos/slab2023_preprocess.py --amos {raw} --out /mnt/d/datasets/amos22_slab2023 --workers 4 && exec {py} -W ignore -m perceiver.scripts.segmentation.train_slab2023 --data-dir /mnt/d/datasets/amos22_slab2023 --run-dir {run_dir} --variant legacy --max-hours 8"
+   ],
+   "eval": [
+    "{py}",
+    "-W",
+    "ignore",
+    "-m",
+    "perceiver.scripts.segmentation.predict_slab2023",
+    "--run-dir",
+    "{run_dir}",
+    "--slab-data",
+    "/mnt/d/datasets/amos22_slab2023",
+    "--data-dir",
+    "{data}",
+    "--raw-dir",
+    "{raw}"
+   ]
+  },
+  {
+   "name": "slab2023_fixed",
+   "note": "as slab2023_legacy with the misalignment fixed, 8 h",
+   "train": [
+    "bash",
+    "-c",
+    "{py} -W ignore scripts/amos/slab2023_preprocess.py --amos {raw} --out /mnt/d/datasets/amos22_slab2023 --workers 4 && exec {py} -W ignore -m perceiver.scripts.segmentation.train_slab2023 --data-dir /mnt/d/datasets/amos22_slab2023 --run-dir {run_dir} --variant fixed --max-hours 8"
+   ],
+   "eval": [
+    "{py}",
+    "-W",
+    "ignore",
+    "-m",
+    "perceiver.scripts.segmentation.predict_slab2023",
+    "--run-dir",
+    "{run_dir}",
+    "--slab-data",
+    "/mnt/d/datasets/amos22_slab2023",
+    "--data-dir",
+    "{data}",
+    "--raw-dir",
+    "{raw}"
+   ]
+  },
+  {
+   "name": "slab2023_modern",
+   "note": "fixed + current slab defaults (usable attention widths, input-conditioned queries, dropout 0.1), all 240 train scans, 8 h",
+   "train": [
+    "bash",
+    "-c",
+    "{py} -W ignore scripts/amos/slab2023_preprocess.py --amos {raw} --out /mnt/d/datasets/amos22_slab2023 --workers 4 && exec {py} -W ignore -m perceiver.scripts.segmentation.train_slab2023 --data-dir /mnt/d/datasets/amos22_slab2023 --run-dir {run_dir} --variant modern --max-hours 8"
+   ],
+   "eval": [
+    "{py}",
+    "-W",
+    "ignore",
+    "-m",
+    "perceiver.scripts.segmentation.predict_slab2023",
+    "--run-dir",
+    "{run_dir}",
+    "--slab-data",
+    "/mnt/d/datasets/amos22_slab2023",
+    "--data-dir",
+    "{data}",
+    "--raw-dir",
+    "{raw}"
+   ]
   }
  ]
 }
