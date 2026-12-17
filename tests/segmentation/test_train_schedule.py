@@ -73,3 +73,28 @@ def test_hpo_trial_args_round_trip_through_hparams_json(tmp_path):
     # the same values as command-line flags parse to the same arguments
     args2 = parse_args(["--data-dir", "d", "--run-dir", "r", *h.cli(values)])
     assert vars(args2)["model_json"] == args.model_json and args2.lr == args.lr
+
+
+def test_reference_cycles(tmp_path):
+    import torch
+
+    from perceiver.scripts.segmentation.train_perceiver_unet import reference_cycles
+
+    cycles = [dict(start=0, end=100, warmup=10, peak=1.0), dict(start=100, end=150, warmup=5, peak=0.5)]
+    torch.save({"iteration": 150, "cycles": cycles, "args": {"warmup": 10}}, tmp_path / "last.pt")
+    with pytest.raises(SystemExit):  # not finished
+        reference_cycles(str(tmp_path))
+    (tmp_path / "TRAINED").write_text("")
+    assert reference_cycles(str(tmp_path)) == cycles
+    torch.save({"iteration": 100, "args": {"warmup": 10}}, tmp_path / "last.pt")  # run without extensions
+    assert reference_cycles(str(tmp_path)) == [dict(start=0, end=100, warmup=10, peak=1.0)]
+    torch.save({"iteration": 120, "cycles": cycles, "args": {"warmup": 10}}, tmp_path / "last.pt")
+    with pytest.raises(SystemExit):  # stopped inside a cycle
+        reference_cycles(str(tmp_path))
+
+
+def test_train_splits_argument():
+    args = parse_args(["--data-dir", "d", "--run-dir", "r"])
+    assert args.train_splits == ["train"]
+    args = parse_args(["--data-dir", "d", "--run-dir", "r", "--train-splits", "train", "val"])
+    assert args.train_splits == ["train", "val"]

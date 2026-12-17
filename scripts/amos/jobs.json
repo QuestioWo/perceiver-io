@@ -292,6 +292,33 @@
     "--hparams-json",
     "{runs}/pu_hpo/best_args.json"
    ]
+  },
+  {
+   "name": "pu_final_trainval",
+   "note": "final model: the pu_tuned configuration and schedule, trained on all 360 labelled scans (official train + val), then predicts the 240 test scans for a leaderboard submission",
+   "train": [
+    "{py}",
+    "-W",
+    "ignore",
+    "-m",
+    "perceiver.scripts.segmentation.train_perceiver_unet",
+    "--data-dir",
+    "{data}",
+    "--run-dir",
+    "{run_dir}",
+    "--train-splits",
+    "train",
+    "val",
+    "--cycles-from",
+    "{runs}/pu_tuned",
+    "--hparams-json",
+    "{runs}/pu_hpo/best_args.json"
+   ],
+   "eval": [
+    "bash",
+    "-c",
+    "{py} -W ignore -m perceiver.scripts.segmentation.preprocess_amos --raw-dir {raw} --out-dir {data} --splits training validation test --workers 6 && exec {py} -W ignore -m perceiver.scripts.segmentation.evaluate_perceiver_unet --run-dir {run_dir} --checkpoint {run_dir}/last.pt --data-dir {data} --raw-dir {raw} --split test --save-predictions {run_dir}/submission_test --out-name eval_test"
+   ]
   }
  ]
 }

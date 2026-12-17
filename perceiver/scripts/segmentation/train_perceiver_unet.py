@@ -73,6 +73,12 @@ def parse_args(argv=None):
                    help="full-validation Dice gain a cycle must bring for another to follow")
     p.add_argument("--extend-val-cases", type=int, default=0, help="cases for the full validation (0: all)")
     p.add_argument("--max-total-iterations", type=int, default=400_000)
+    p.add_argument("--train-splits", nargs="+", default=["train"], choices=["train", "val"],
+                   help="official splits to train on; train val = all 360 labelled scans (final models: the val "
+                        "split is then training data and its validation Dice only a fit check)")
+    p.add_argument("--cycles-from", default=None,
+                   help="finished run dir whose schedule (main + extension cycles) to repeat, with no extension "
+                        "decisions (final models trained on train + val, which has no validation split left)")
     p.add_argument("--hparams-json", default=None,
                    help="JSON file of argument values (argparse names, e.g. lr, aug_json) overriding the command line")
     args = p.parse_args(argv)
@@ -180,6 +186,18 @@ class CudaPrefetcher:
         self.thread.join()
 
 
+def reference_cycles(run_dir):
+    """The training schedule of a finished run (its checkpoint's cycles)."""
+    if not os.path.exists(os.path.join(run_dir, "TRAINED")):
+        raise SystemExit(f"--cycles-from {run_dir}: that run has not finished training")
+    ckpt = torch.load(os.path.join(run_dir, "last.pt"), map_location="cpu", weights_only=False)
+    cycles = ckpt.get("cycles") or [dict(start=0, end=ckpt["iteration"], warmup=ckpt["args"]["warmup"], peak=1.0)]
+    if cycles[-1]["end"] != ckpt["iteration"]:
+        raise SystemExit(f"--cycles-from {run_dir}: checkpoint at {ckpt['iteration']}, schedule ends at "
+                         f"{cycles[-1]['end']}")
+    return cycles
+
+
 def holdout_split(cases, n):
     """n cases spread evenly over the (id-sorted) list, so CT and MRI are held out in proportion."""
     idx = set(np.linspace(0, len(cases) - 1, n).round().astype(int).tolist()) if n else set()
@@ -245,7 +263,16 @@ def main(argv=None):
     optimizer = torch.optim.AdamW(model.parameter_groups(args.weight_decay), lr=args.lr, betas=(0.9, 0.999), eps=1e-6,
                                   fused=True)
     # the main schedule, then any extension cycles (kept in the checkpoint)
-    cycles = (resume or {}).get("cycles") or [dict(start=0, end=args.iterations, warmup=args.warmup, peak=1.0)]
+    if resume:
+        cycles = resume.get("cycles") or [dict(start=0, end=args.iterations, warmup=args.warmup, peak=1.0)]
+    elif args.cycles_from:
+        cycles = reference_cycles(args.cycles_from)
+        print(f"schedule from {args.cycles_from}: " + ", ".join(f"{c['start']}-{c['end']} (x{c['peak']})" for c in cycles),
+              flush=True)
+    else:
+        cycles = [dict(start=0, end=args.iterations, warmup=args.warmup, peak=1.0)]
+    if args.cycles_from:
+        args.extend_iterations = 0  # the schedule is fixed
     cycle_scores = (resume or {}).get("cycle_scores", [])
     schedule = lr_factor(cycles)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, schedule)
@@ -296,7 +323,11 @@ def main(argv=None):
 
     def load_data():
         t0 = time.time()
-        train = load_cases(args.data_dir, "train", args.modalities, limit=args.train_limit)
+        train = [c for split in args.train_splits
+                 for c in load_cases(args.data_dir, split, args.modalities, limit=args.train_limit)]
+        if "val" in args.train_splits:
+            print("training on the val split too: its validation Dice is a fit check, not a held-out score",
+                  flush=True)
         if args.holdout:
             train, val = holdout_split(train, args.holdout)
         else:

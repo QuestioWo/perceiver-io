@@ -167,8 +167,32 @@ Tests: `.venv/bin/python -m pytest tests/segmentation`.
 | 10 | `slab2023_modern` | ... plus usable attention widths, image-conditioned queries, all 240 scans |
 | 11 | `pu_hpo` | nevergrad search over training hyperparameters (24 proxy runs, see below) |
 | 12 | `pu_tuned` | the Perceiver U-Net retrained with the best hyperparameters found |
+| 13 | `pu_final_trainval` | final model: 12's configuration and schedule on all 360 labelled scans, then test-set predictions |
 
 Then: a future-work write-up from these results (`docs/amos-future-work.md`) and training of the resulting models.
+
+### Data splits (checked against the official definition: `scripts/amos/check_splits.py`)
+
+AMOS22 (readme, `dataset.json`): `training` 240 scans (200 CT + 40 MRI), `validation` 120 (100 CT + 20 MRI, labels
+public, "for model selection"), `test` 240 unlabelled (200 CT + 40 MRI, scored by the challenge server); no case is
+in two splits. The readme says ids below 500 are CT, but case 500 (a test case) is CT (HU values, 512 x 512 slices),
+so the code uses ids <= 500, which also gives the official 500 CT / 100 MRI.
+
+| used by | trains on | judged on |
+|---|---|---|
+| jobs 1-6, 12 (Perceiver U-Net) | official training, 240 | official validation, 120 |
+| job 7 (nnU-Net) | fold 0 = official training | official validation |
+| job 8-9 (2023 slab, as run) | first 70% of official training (168, all CT): the 2023 split, on purpose | official validation |
+| job 10 (2023 slab, modern) | official training, 240 | official validation |
+| job 11 (search) | 210 training scans | the other 30 training scans (validation untouched) |
+| job 13 (final) | official training + validation, 360 | test set (predictions for the challenge server) |
+
+The validation split is what chooses between models, so every comparison trains on 240 scans. The final model is
+then retrained on all 360 labelled scans (50% more data), as challenge entries are: same configuration and same
+schedule (`--cycles-from`, since no validation split is left to decide when to stop), then its predictions for the
+240 test scans go to `submission_test/` in each scan's original geometry, ready to upload to the AMOS22
+grand-challenge page (which needs your account; check its current upload format first). Before job 13 starts,
+`--cycles-from` / `--hparams-json` are pointed at whichever of jobs 1 and 12 scores better on validation.
 
 ### Training length: to convergence, not to a fixed budget
 

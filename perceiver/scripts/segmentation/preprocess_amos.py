@@ -103,8 +103,10 @@ def main():
         "ct_normalisation": norm,
         "cases": cases,
     }
-    with open(os.path.join(args.out_dir, "dataset.json"), "w") as f:
+    tmp = os.path.join(args.out_dir, "dataset.json.tmp")  # atomic: running jobs may read the index
+    with open(tmp, "w") as f:
         json.dump(index, f, indent=1)
+    os.replace(tmp, os.path.join(args.out_dir, "dataset.json"))
     by = {}
     for c in cases:
         by[(c["split"], c["modality"])] = by.get((c["split"], c["modality"]), 0) + 1
