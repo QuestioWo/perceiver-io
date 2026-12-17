@@ -91,7 +91,7 @@ Large data lives on the Windows drives, not in the WSL disk image:
 ```bash
 uv sync --extra legacy                     # environment (.venv)
 
-# 1. preprocess (about 10-20 min with 8 workers)
+# 1. preprocess (8.5 min with 8 workers; 6.3 GB output)
 .venv/bin/python -m perceiver.scripts.segmentation.preprocess_amos \
     --raw-dir /mnt/d/datasets/amos22 --out-dir /mnt/c/datasets/amos22_prep_1.5mm --workers 8
 
@@ -110,7 +110,24 @@ uv sync --extra legacy                     # environment (.venv)
 ```
 
 `scripts/amos/run_queue.sh` runs training and evaluation for the Perceiver U-Net and the conv-only ablation one
-after the other.
+after the other. To run it detached from the terminal (it still needs WSL to stay up, so keep a WSL window open):
+
+```bash
+systemd-run --user --unit=perceiver-amos -p MemoryHigh=30G -p MemoryMax=36G -p MemorySwapMax=4G \
+    -p TimeoutStopSec=300 --working-directory="$PWD" \
+    /bin/bash -c 'exec scripts/amos/run_queue.sh >> /mnt/d/ml_runs/perceiver-amos/queue.log 2>&1'
+tail -f /mnt/d/ml_runs/perceiver-amos/queue.log       # progress
+systemctl --user stop perceiver-amos                   # stop (saves a checkpoint first); re-run the command to resume
+```
+
+Measured on the full data (RTX 5070, 48 GB WSL): 3.1 iterations/s (about 9 h per 100k-iteration run including
+validation), 10.5 GB GPU memory, about 20 GB RAM (all 240 training cases are held in RAM as float16, 12.4 GB, shared
+with the data-loader workers), no data-loading stalls.
+
+Data notes: the official split is 200 CT + 40 MRI (training) and 100 CT + 20 MRI (validation). Bladder and
+prostate/uterus are labelled in only 2 of the 60 MRI scans (the MRI field of view usually stops above the pelvis);
+an organ absent from both prediction and label is left out of that case's mean, a false prediction scores 0. The
+archive's `labelsTs` folder is empty: test-set scores need the AMOS leaderboard (grand-challenge.org).
 
 Tests: `.venv/bin/python -m pytest tests/segmentation`.
 
