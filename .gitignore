@@ -13,3 +13,5 @@ results/
 coregistration_image.nii.gz
 *.txt
 *.pkl
+.venv/
+uv.lock.bak

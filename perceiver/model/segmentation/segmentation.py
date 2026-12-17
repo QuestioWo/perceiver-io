@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from typing import Any, Optional, Tuple
 
 import torch.nn as nn
-import torchmetrics as tm
 import torch
+from torchmetrics.segmentation import DiceScore
 import torch.utils.checkpoint
 
 from einops import rearrange
@@ -26,8 +26,13 @@ from perceiver.model.core.modules import OutputAdapter
 
 @dataclass
 class SegmentationDecoderConfig(DecoderConfig):
-	num_output_query_channels: int = None
+	num_output_query_channels: Optional[int] = None
 	num_classes: int = NUM_CLASSES
+	# "input": output queries are built from the (adapted) input pixels of the slab plus a learned per-slice
+	# embedding, as Perceiver IO does for optical flow. "learned": the 2023 dissertation behaviour, one free
+	# parameter vector per output voxel (262144 x C for a 256x256x4 slab), i.e. a fixed, input-independent atlas.
+	query_mode: str = "input"
+	slabs_size: int = 1
 
 
 @dataclass
@@ -75,11 +80,13 @@ class LitMapper(LitModel):
 		super().__init__(*args, **kwargs)
 		self.ce_loss = nn.modules.loss.CrossEntropyLoss()
 		self.dice_loss = DiceLoss(NUM_CLASSES)
-		self.dice = tm.Dice(average='macro', num_classes=NUM_CLASSES)
+		# Macro Dice over the organ classes (background excluded), on hard predictions.
+		self.dice = DiceScore(num_classes=NUM_CLASSES, include_background=False, average='macro', input_format='index')
 
 		self.ct_only = CT_ONLY
-		with open("/dev/shm/ct_only", "r") as f :
-			self.ct_only = int(f.read())
+		if os.path.isfile("/dev/shm/ct_only") :
+			with open("/dev/shm/ct_only", "r") as f :
+				self.ct_only = int(f.read())
 
 	def step(self, batch):
 		logits, y = self(batch)
@@ -88,13 +95,8 @@ class LitMapper(LitModel):
 		dice_loss = self.dice_loss(logits, y.long(), softmax=True)
 		loss: torch.Tensor = 0.9 * ce_loss + 0.1 * dice_loss
 
-		current_dev = torch.device("cuda", 0)
-		y_pred = logits.argmax(dim=1).int().to(current_dev)
-
-		y = y.to(current_dev)
-		self.dice = self.dice.to(current_dev)
-
-		dice_acc = self.dice(y_pred, y)
+		y_pred = logits.argmax(dim=1)
+		dice_acc = self.dice(y_pred, y.long())
 
 		return loss, dice_acc
 
@@ -146,15 +148,38 @@ class SegmentationOutputAdapter(OutputAdapter):
 		num_output_queries: int = 1,
 		num_output_query_channels: Optional[int] = None,
 		init_scale: float = 0.02,
+		query_mode: str = "input",
+		num_query_input_channels: Optional[int] = None,
+		slabs_size: int = 1,
 	):
+		if query_mode not in ("input", "learned"):
+			raise ValueError(f"Unknown query_mode {query_mode}")
 
 		if num_output_query_channels is None:
-			num_output_query_channels = num_classes
+			num_output_query_channels = 64 if query_mode == "input" else num_classes
 
-		super().__init__(output_query=torch.empty(num_output_queries, num_output_query_channels), init_scale=init_scale)
+		if query_mode == "learned":
+			super().__init__(output_query=torch.empty(num_output_queries, num_output_query_channels), init_scale=init_scale)
+		else:
+			if num_query_input_channels is None:
+				raise ValueError("query_mode='input' requires num_query_input_channels")
+			super().__init__(output_query=torch.empty(0, num_output_query_channels), init_scale=init_scale)
+			# Every output voxel (w, h, d) is queried with the adapted input token at (w, h) (all slab slices as
+			# channels plus a Fourier position encoding) and an embedding of its slice index d.
+			self.query_proj = nn.Linear(num_query_input_channels, num_output_query_channels)
+			self.slice_embedding = nn.Parameter(torch.empty(slabs_size, num_output_query_channels).normal_(0.0, init_scale))
+
+		self.query_mode = query_mode
 		self.linear = nn.Linear(num_output_query_channels, num_classes)
 
-	def forward(self, x):
+	def output_query(self, x, x_adapted: Optional[torch.Tensor] = None):
+		if self.query_mode == "learned":
+			return super().output_query(x)
+		q = self.query_proj(x_adapted)
+		q = q[:, :, None, :] + self.slice_embedding
+		return rearrange(q, "b n s c -> b (n s) c")
+
+	def forward(self, x, x_adapted: Optional[torch.Tensor] = None):
 		return self.linear(x).squeeze(dim=1)
 
 
@@ -181,6 +206,9 @@ class ScanSegmenter(PerceiverIO):
 			num_output_queries=config.decoder.num_output_queries,
 			num_output_query_channels=config.decoder.num_output_query_channels,
 			init_scale=config.decoder.init_scale,
+			query_mode=config.decoder.query_mode,
+			num_query_input_channels=input_adapter.num_input_channels,
+			slabs_size=config.decoder.slabs_size,
 		)
 		decoder = PerceiverDecoder(
 			output_adapter=output_adapter,
@@ -198,6 +226,12 @@ class ScanSegmenter(PerceiverIO):
 		else:
 			raise ValueError("Cannot find pretrained model")
 
+	def forward(self, x):
+		if self.decoder.output_adapter.query_mode == "learned":
+			return super().forward(x)
+		x_latent, x_adapted = self.encoder(x, return_adapted_inputs=True)
+		return self.decoder(x_latent, x_adapted=x_adapted)
+
 
 class LitSegmentationMapper(LitMapper):
 	def __init__(self, encoder: SegmentationEncoderConfig, decoder: SegmentationDecoderConfig, *args: Any, **kwargs: Any):
@@ -212,6 +246,7 @@ class LitSegmentationMapper(LitMapper):
 
 		encoder.image_shape = (IMAGE_SIZE[1], IMAGE_SIZE[2], self.slabs_size+self.recursive_slices)
 		decoder.num_output_queries = (IMAGE_SIZE[1] * IMAGE_SIZE[2] * self.slabs_size)
+		decoder.slabs_size = self.slabs_size
 
 		self.model = ScanSegmenter(
 			PerceiverConfig(
@@ -236,8 +271,6 @@ class LitSegmentationMapper(LitMapper):
 	def forward(self, batch):
 		x: torch.Tensor = batch["image"]
 
-		x.requires_grad = self.model.training
-
 		b, *_ = x.shape
 		
 		full_results: torch.Tensor = torch.zeros((b, NUM_CLASSES, IMAGE_SIZE[1], IMAGE_SIZE[2], self.slabs_depth), device=x.device)
@@ -258,11 +291,14 @@ class LitSegmentationMapper(LitMapper):
 			current_inputs: torch.Tensor = torch.zeros((b, IMAGE_SIZE[1], IMAGE_SIZE[2], self.slabs_size+self.recursive_slices), device=x.device)
 			
 			current_inputs[:,:,:,:self.recursive_slices] = prev_recursion_predictions
-			current_inputs[:,:,:,self.recursive_slices:(self.slabs_size+self.recursive_slices)] = x[:,:,:,start_location:end_location]
+			# start/end index the slabs_depth-sized output; the input must be read from the same slices as the
+			# labels, i.e. offset by slabs_start (since commit 262b6bf inputs were read from slice 0 while labels
+			# were cropped from slabs_start, misaligning image and label by slabs_start slices)
+			current_inputs[:,:,:,self.recursive_slices:(self.slabs_size+self.recursive_slices)] = x[:,:,:,self.slabs_start+start_location:self.slabs_start+end_location]
 
 			logits: torch.Tensor = None
-			if current_inputs.requires_grad :
-				logits = torch.utils.checkpoint.checkpoint(self.model, current_inputs)
+			if self.training and torch.is_grad_enabled() :
+				logits = torch.utils.checkpoint.checkpoint(self.model, current_inputs, use_reentrant=False)
 			else :
 				logits = self.model(current_inputs)
 
@@ -274,10 +310,11 @@ class LitSegmentationMapper(LitMapper):
 			# will be correct and efficient
 			full_results[:,:,:,:,start_location:end_location] += logits
 			if self.recursive_slices > 0 :
-				prev_recursion_predictions[:,:,:,:] = torch.argmax(logits[:,:,:,:,-self.recursive_slices:], dim=1)
+				# fed back scaled to [0, 1]: raw class indices 0..15 sat next to [0, 1] intensities
+				prev_recursion_predictions[:,:,:,:] = torch.argmax(logits[:,:,:,:,-self.recursive_slices:], dim=1).to(x.dtype) / (NUM_CLASSES - 1)
 
-		y = batch["label"] 
-		if y != None :
+		y = batch["label"]
+		if y is not None :
 			y = y[:,:,:,self.slabs_start:self.slabs_start+self.slabs_depth]
 
 		return full_results, y

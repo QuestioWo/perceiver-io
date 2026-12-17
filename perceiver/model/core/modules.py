@@ -2,12 +2,12 @@ from typing import Optional
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from einops import rearrange, repeat
-from fairscale.nn import checkpoint_wrapper
 from torch import Tensor
 
 from perceiver.model.core.position import FrequencyPositionEncoding, RotaryPositionEmbedding
-from perceiver.model.core.utils import init_parameters, Residual, Sequential
+from perceiver.model.core.utils import checkpoint_wrapper, init_parameters, Residual, Sequential
 
 
 class MultiHeadAttention(nn.Module):
@@ -65,7 +65,7 @@ class MultiHeadAttention(nn.Module):
         self.k_proj = nn.Linear(num_kv_input_channels, num_qk_channels, bias=qkv_bias)
         self.v_proj = nn.Linear(num_kv_input_channels, num_v_channels, bias=qkv_bias)
         self.o_proj = nn.Linear(num_v_channels, num_output_channels, bias=out_bias)
-        self.dropout = nn.Dropout(dropout)
+        self.dropout_p = dropout
 
     def forward(
         self,
@@ -92,7 +92,6 @@ class MultiHeadAttention(nn.Module):
         v = self.v_proj(x_kv)
 
         q, k, v = (rearrange(x, "b n (h c) -> b h n c", h=self.num_heads) for x in [q, k, v])
-        q = q * self.dp_scale
 
         if rot_pos_emb_q is not None:
             q = rot_pos_emb_q.rotate(q)
@@ -100,24 +99,24 @@ class MultiHeadAttention(nn.Module):
         if rot_pos_emb_k is not None:
             k = rot_pos_emb_k.rotate(k)
 
-        attn = torch.einsum("b h i c, b h j c -> b h i j", q, k)
-        attn_max_neg = -torch.finfo(attn.dtype).max
+        # Boolean mask for scaled_dot_product_attention: True = attend.
+        attn_mask = None
 
         if pad_mask is not None:
-            pad_mask = rearrange(pad_mask, "b j -> b 1 1 j")
-            attn.masked_fill_(pad_mask, attn_max_neg)
+            attn_mask = rearrange(~pad_mask, "b j -> b 1 1 j")
 
         if self.causal_attention:
             i = q.shape[2]
             j = k.shape[2]
+            # bottom-right aligned causal mask (queries are the last i positions of the key sequence)
+            causal_keep = torch.ones((i, j), device=x_q.device, dtype=torch.bool).tril(j - i)
+            attn_mask = causal_keep if attn_mask is None else attn_mask & causal_keep
 
-            causal_mask = torch.ones((i, j), device=x_q.device, dtype=torch.bool).triu(j - i + 1)
-            attn.masked_fill_(causal_mask, attn_max_neg)
-
-        attn = attn.softmax(dim=-1)
-        attn = self.dropout(attn)
-
-        o = torch.einsum("b h i j, b h j c -> b h i c", attn, v)
+        # Fused attention (flash / memory-efficient kernels): the (i x j) attention matrix is never materialised.
+        # Default scale 1/sqrt(channels per head) equals the former `dp_scale`.
+        o = F.scaled_dot_product_attention(
+            q, k, v, attn_mask=attn_mask, dropout_p=self.dropout_p if self.training else 0.0
+        )
         o = rearrange(o, "b h n c -> b n (h c)", h=self.num_heads)
 
         return self.o_proj(o)

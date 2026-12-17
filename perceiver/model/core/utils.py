@@ -1,6 +1,8 @@
 import os
 
+import torch
 import torch.nn as nn
+import torch.utils.checkpoint
 
 
 class Sequential(nn.Sequential):
@@ -14,6 +16,31 @@ class Sequential(nn.Sequential):
             else:
                 x = module(x)
         return x
+
+
+class CheckpointWrapper(nn.Module):
+    """Activation checkpointing for a module (replaces the unmaintained `fairscale.nn.checkpoint_wrapper`).
+
+    Activations inside the wrapped module are recomputed during the backward pass. With `offload_to_cpu`, the
+    tensors saved at the module boundary are additionally kept in pinned host memory.
+    """
+
+    def __init__(self, module: nn.Module, offload_to_cpu: bool = False):
+        super().__init__()
+        self.module = module
+        self.offload_to_cpu = offload_to_cpu
+
+    def forward(self, *args, **kwargs):
+        if not torch.is_grad_enabled():
+            return self.module(*args, **kwargs)
+        if self.offload_to_cpu:
+            with torch.autograd.graph.save_on_cpu(pin_memory=True):
+                return torch.utils.checkpoint.checkpoint(self.module, *args, use_reentrant=False, **kwargs)
+        return torch.utils.checkpoint.checkpoint(self.module, *args, use_reentrant=False, **kwargs)
+
+
+def checkpoint_wrapper(module: nn.Module, offload_to_cpu: bool = False) -> nn.Module:
+    return CheckpointWrapper(module, offload_to_cpu=offload_to_cpu)
 
 
 class Residual(nn.Module):

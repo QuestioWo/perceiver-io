@@ -1,8 +1,11 @@
 from importlib.resources import path
 from typing import Any
 
-# Import to register additional optimizers at CLI
-import torch_optimizer  # noqa: F401
+try:
+    # Optional: registers additional optimizers at the CLI (package is unmaintained; see `legacy` extra)
+    import torch_optimizer  # noqa: F401
+except ImportError:  # pragma: no cover
+    pass
 
 from pytorch_lightning import Trainer
 from pytorch_lightning.cli import LightningCLI
@@ -17,7 +20,7 @@ class CLI(LightningCLI):
         super().__init__(
             model_class,
             run=run,
-            save_config_overwrite=True,
+            save_config_kwargs={"overwrite": True},
             parser_kwargs={"fit": trainer_defaults, "test": trainer_defaults, "validate": trainer_defaults},
             **kwargs
         )

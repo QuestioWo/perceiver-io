@@ -2,7 +2,6 @@ from typing import Any, Optional
 
 import pytorch_lightning as pl
 import torch.nn as nn
-import torchmetrics as tm
 
 from perceiver.model.core.config import DecoderConfig, EncoderConfig, PerceiverConfig
 
@@ -45,13 +44,12 @@ class LitClassifier(LitModel):
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
         self.loss = nn.CrossEntropyLoss()
-        self.acc = tm.classification.accuracy.Accuracy()
 
     def step(self, batch):
         logits, y = self(batch)
         loss = self.loss(logits, y)
         y_pred = logits.argmax(dim=-1)
-        acc = self.acc(y_pred, y)
+        acc = (y_pred == y).float().mean()
         return loss, acc
 
     def training_step(self, batch, batch_idx):

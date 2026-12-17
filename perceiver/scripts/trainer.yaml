@@ -15,4 +15,4 @@ trainer:
       every_n_epochs: 1
       save_on_train_epoch_end: false
   default_root_dir: logs
-  strategy: ddp_find_unused_parameters_false
+  strategy: auto

@@ -1,67 +1,58 @@
 [build-system]
-requires = ["poetry-core>=1.0.0"]
-build-backend = "poetry.core.masonry.api"
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
 
-[tool.poetry]
+[project]
 name = "perceiver-io"
-version = "0.6.0"
-description = "Perceiver IO"
+version = "0.7.0"
+description = "Perceiver IO (fork with 3D medical segmentation: AMOS22, Perceiver U-Net)"
 readme = "README.md"
-authors = [
-    "Martin Krasser <krasserm@googlemail.com>",
-    "Christoph Stumpf <stumpf.christoph@gmail.com>",
-]
 license = "Apache-2.0"
-keywords= ["perceiver-io", "deep-learning"]
-classifiers = [
-    "Environment :: Console",
-    "Natural Language :: English",
-    "Development Status :: 4 - Beta",
-    "Intended Audience :: Developers",
-    "Topic :: Scientific/Engineering",
-    "Topic :: Scientific/Engineering :: Artificial Intelligence",
-    "License :: OSI Approved :: Apache Software License",
-    "Operating System :: OS Independent",
-    "Programming Language :: Python :: 3",
+authors = [
+    { name = "Martin Krasser", email = "krasserm@googlemail.com" },
+    { name = "Christoph Stumpf", email = "stumpf.christoph@gmail.com" },
+    { name = "Jim Carty" },
 ]
-homepage = "https://github.com/krasserm/perceiver-io"
-packages = [
-    { include = "perceiver" },
+keywords = ["perceiver-io", "deep-learning", "medical-image-segmentation"]
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.7",
+    "pytorch-lightning>=2.5",
+    "torchmetrics>=1.4",
+    "einops>=0.8",
+    "jsonargparse[signatures]>=4.32",
+    "numpy>=1.26",
+    "scipy>=1.13",
+    "simpleitk>=2.4",
+    "pandas>=2.2",
+    "matplotlib>=3.8",
+    "scikit-image>=0.24",
+    "tensorboard>=2.17",
+    "tqdm>=4.66",
 ]
-include = ["docs"]
 
-[tool.poetry.dependencies]
-python = "^3.8"
-pytorch-lightning = "1.7.*"
-torch = "1.13.*"
-pandas = "1.4.2"
-fairscale = "0.4.*"
-torchmetrics = "0.10.3"
-torch-optimizer = "0.3.*"
-einops = "0.4.*"
-datasets = {version = "2.4.*", optional = true}
-tokenizers = {version = "0.12.*", optional = true}
-transformers = {version = "4.21.*", optional = true}
-torchvision = {version = "0.14.*", optional = true}
-jsonargparse = {extras = ["signatures"], version = "4.12.*"}
-fsspec = {extras = ["s3"], version = "2022.5.0"}
-simpleitk = "^2.2.0"
-matplotlib = "^3.6.2"
-scipy = "^1.9.3"
-scikit-image = "^0.19.3"
-medpy = "^0.4.0"
-nevergrad = "^0.5.0"
-numpy = "1.23.5"
+[project.optional-dependencies]
+# Optimiser search and metrics used by the 2023 dissertation pipeline only.
+legacy = ["nevergrad>=1.0", "medpy>=0.5", "torch-optimizer>=0.3", "torchvision>=0.22"]
+text = ["datasets>=2.20", "tokenizers>=0.19", "transformers>=4.44"]
+image = ["datasets>=2.20", "torchvision>=0.22"]
 
-[tool.poetry.dev-dependencies]
-invoke = "^1.6.0"
-pre-commit = "^2.17.0"
-pytest = "^7.0.1"
-pytest-cov = "^3.0.0"
+[dependency-groups]
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "pre-commit>=3.7"]
 
-[tool.poetry.extras]
-text = ["datasets", "tokenizers", "transformers"]
-image = ["datasets", "torchvision"]
+[tool.hatch.build.targets.wheel]
+packages = ["perceiver"]
+
+[tool.uv]
+# The RTX 50xx (Blackwell, sm_120) needs CUDA >= 12.8 builds of PyTorch.
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cu130", marker = "sys_platform == 'linux'" }]
 
 [tool.black]
 line-length = 120
