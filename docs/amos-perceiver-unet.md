@@ -85,10 +85,15 @@ Large data lives on the Windows drives, not in the WSL disk image:
 
 | what | where |
 |---|---|
-| downloaded archive (24.2 GB, includes unlabelled test images) | `C:\datasets\amos22\amos22.zip` |
-| extracted labelled data (`imagesTr/Va`, `labelsTr/Va`, `dataset.json`) | `D:\datasets\amos22` (`/mnt/d/datasets/amos22`) |
+| AMOS22 (`imagesTr/Va/Ts`, `labelsTr/Va`, `dataset.json`; 22.6 GB) | `D:\datasets\amos22` (`/mnt/d/datasets/amos22`) |
 | preprocessed cache | `C:\datasets\amos22_prep_1.5mm` (`/mnt/c/datasets/amos22_prep_1.5mm`) |
+| 2023 co-registered data (slab jobs) | `D:\datasets\amos22_slab2023` |
 | runs (checkpoints, TensorBoard, metrics) | `D:\ml_runs\perceiver-amos` (`/mnt/d/ml_runs/perceiver-amos`) |
+
+The downloaded archive (Zenodo, 24.2 GB, md5 `67717b2a483ac0744c89c3016b7aaef7`) was deleted on 17 Dec 2026 after
+every one of its 962 files on `D:` matched the archive's CRC32; `imagesTs` holds the 240 unlabelled test scans
+(leaderboard submissions). `C:\datasets\amos22\download.ps1` downloads the archive again if ever needed (Windows
+`curl.exe`; Zenodo refuses WSL's curl).
 
 ```bash
 uv sync --extra legacy                     # environment (.venv)
