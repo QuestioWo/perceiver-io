@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Control the AMOS training queue (systemd user service amos-queue).
+#
+#   amosctl status    what is running, progress of every job
+#   amosctl pause     save a checkpoint and stop, freeing the GPU (e.g. to play a game); stays paused
+#   amosctl resume    start again from the last checkpoint (also keeps WSL alive while it runs)
+#   amosctl log       follow the queue log
+#   amosctl install   (re)install the systemd user units
+set -uo pipefail
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
+RUNS=/mnt/d/ml_runs/perceiver-amos
+LOG="$RUNS/queue.log"
+UNIT=amos-queue
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+DISTRO="${WSL_DISTRO_NAME:-Ubuntu-22.04}"
+
+jobs_table() {
+    "$REPO/.venv/bin/python" - "$REPO/scripts/amos/jobs.json" <<'PY'
+import json, os, sys
+spec = json.load(open(sys.argv[1])); runs = spec["settings"]["runs"]
+for j in spec["jobs"]:
+    d = os.path.join(runs, j["name"]); state = "queued"; it = vd = None
+    m = os.path.join(d, "metrics.jsonl")
+    if os.path.exists(m):
+        for line in open(m):
+            r = json.loads(line); it = r.get("it", it); vd = r.get("val_dice", vd)
+    if os.path.exists(os.path.join(d, "FAILED")): state = "FAILED"
+    elif os.path.exists(os.path.join(d, "DONE")): state = "done"
+    elif os.path.exists(os.path.join(d, "TRAINED")): state = "evaluating"
+    elif it is not None: state = "training"
+    if not j.get("enabled", True): state = "disabled"
+    extra = ""
+    s = os.path.join(d, "eval_val", "summary.json")
+    if os.path.exists(s):
+        a = json.load(open(s)).get("all", {})
+        extra = f"  test-style eval: Dice {a.get('dice_macro', float('nan')):.4f} NSD {a.get('nsd_macro', float('nan')):.4f}"
+    prog = f"it {it}" if it is not None else ""
+    val = f"val Dice {vd:.4f}" if vd is not None else ""
+    print(f"  {j['name']:28s} {state:10s} {prog:10s} {val:16s}{extra}")
+PY
+}
+
+case "${1:-status}" in
+status)
+    if [ -e "$RUNS/PAUSED" ]; then echo "queue: PAUSED (amosctl resume to continue)"; else echo "queue: $(systemctl --user is-active $UNIT)"; fi
+    jobs_table
+    echo "GPU: $(nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader 2>/dev/null)"
+    echo "TensorBoard: http://localhost:6006 ($(systemctl --user is-active amos-tensorboard))"
+    echo "last log lines:"; tail -n 3 "$LOG" 2>/dev/null | sed 's/^/  /'
+    ;;
+pause)
+    touch "$RUNS/PAUSED"
+    if systemctl --user is-active --quiet $UNIT; then
+        echo "stopping (saving a checkpoint; up to a minute if it is validating)..."
+        systemctl --user stop $UNIT
+    fi
+    echo "paused; GPU free: $(nvidia-smi --query-gpu=memory.used --format=csv,noheader 2>/dev/null) in use"
+    ;;
+resume)
+    rm -f "$RUNS/PAUSED"
+    systemctl --user start $UNIT
+    systemctl --user start amos-tensorboard 2>/dev/null || true
+    # keep the WSL VM running while the queue runs, even with no terminal open
+    if command -v powershell.exe >/dev/null; then
+        (cd /mnt/c && powershell.exe -NoProfile -Command "Start-Process wsl.exe -ArgumentList '-d','$DISTRO','--','$REPO/scripts/amos/amosctl','keepalive' -WindowStyle Hidden") >/dev/null 2>&1 || true
+    fi
+    echo "resumed: $(systemctl --user is-active $UNIT); progress: amosctl status, http://localhost:6006"
+    ;;
+keepalive)
+    sleep 30
+    while systemctl --user is-active --quiet $UNIT; do sleep 60; done
+    ;;
+log)
+    tail -n 40 -f "$LOG"
+    ;;
+install)
+    mkdir -p ~/.config/systemd/user
+    cat > ~/.config/systemd/user/$UNIT.service <<UNITEOF
+[Unit]
+Description=AMOS22 experiment queue (Perceiver U-Net)
+
+[Service]
+Type=simple
+WorkingDirectory=$REPO
+Environment=PYTHONUNBUFFERED=1
+ExecStart=$REPO/.venv/bin/python $REPO/scripts/amos/queue_runner.py --jobs $REPO/scripts/amos/jobs.json
+StandardOutput=append:$LOG
+StandardError=append:$LOG
+# SIGTERM goes to the queue runner only; it passes it on so training can save a checkpoint
+KillMode=mixed
+TimeoutStopSec=600
+# a crash must not write a multi-GB core dump to C:
+LimitCORE=0
+MemoryHigh=30G
+MemoryMax=36G
+MemorySwapMax=4G
+Restart=no
+
+[Install]
+WantedBy=default.target
+UNITEOF
+    cat > ~/.config/systemd/user/amos-tensorboard.service <<UNITEOF
+[Unit]
+Description=TensorBoard for the AMOS runs (http://localhost:6006)
+
+[Service]
+ExecStart=$REPO/.venv/bin/tensorboard --logdir $RUNS --host 127.0.0.1 --port 6006 --reload_interval 30
+MemoryMax=4G
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+UNITEOF
+    systemctl --user daemon-reload
+    systemctl --user enable $UNIT amos-tensorboard
+    echo "installed; both start with WSL (the queue stays stopped while $RUNS/PAUSED exists)"
+    ;;
+*)
+    sed -n '2,9p' "$0"; exit 1 ;;
+esac

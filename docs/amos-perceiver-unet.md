@@ -68,7 +68,9 @@ Replaces affine co-registration to a template + resize to 256x256x220 + per-scan
 * reorientation to LPS, crop to the body, resampling to 1.5 mm isotropic (B-spline images, label-linear labels);
 * CT kept in HU and normalised with training-set foreground statistics (clip 0.5/99.5 percentiles, z-score);
   MRI z-scored per scan inside the body;
-* exact inverse mapping of predictions to the original scan grid (tested for flipped/permuted orientations);
+* exact inverse mapping of predictions to the original scan grid (each original voxel is sampled at its physical
+  position on the 1.5 mm grid; tested for flipped/permuted orientations and thick-slice spacing changes). A perfect
+  1.5 mm prediction mapped back scores Dice 0.971 / NSD(1 mm) 0.995, so the 1.5 mm grid is not the limiting factor;
 * random 128^3 patches with 1/3 foreground oversampling; batched GPU augmentation (rotation, scaling, noise,
   blur, brightness, contrast, simulated low resolution, gamma; no mirroring because of left/right classes);
 * loss: cross-entropy + soft Dice (equal weights, batch Dice, background excluded), deep supervision;
@@ -109,16 +111,29 @@ uv sync --extra legacy                     # environment (.venv)
 .venv/bin/tensorboard --logdir /mnt/d/ml_runs/perceiver-amos
 ```
 
-`scripts/amos/run_queue.sh` runs training and evaluation for the Perceiver U-Net and the conv-only ablation one
-after the other. To run it detached from the terminal (it still needs WSL to stay up, so keep a WSL window open):
+### Experiment queue (pause / resume)
+
+All experiments run from one queue, `scripts/amos/jobs.json` (train, then evaluate, job by job), as the systemd user
+service `amos-queue`, controlled with `scripts/amos/amosctl` or the shortcuts in the Windows desktop folder
+**AMOS training** (Pause training / Resume training / Training status / TensorBoard):
 
 ```bash
-systemd-run --user --unit=perceiver-amos -p MemoryHigh=30G -p MemoryMax=36G -p MemorySwapMax=4G \
-    -p TimeoutStopSec=300 --working-directory="$PWD" \
-    /bin/bash -c 'exec scripts/amos/run_queue.sh >> /mnt/d/ml_runs/perceiver-amos/queue.log 2>&1'
-tail -f /mnt/d/ml_runs/perceiver-amos/queue.log       # progress
-systemctl --user stop perceiver-amos                   # stop (saves a checkpoint first); re-run the command to resume
+scripts/amos/amosctl status    # state and progress of every job
+scripts/amos/amosctl pause     # saves a checkpoint and stops within seconds, freeing the GPU; stays paused
+scripts/amos/amosctl resume    # continues from the last checkpoint (and keeps WSL alive while it runs)
+scripts/amos/amosctl log       # follow the log (/mnt/d/ml_runs/perceiver-amos/queue.log)
+scripts/amos/amosctl install   # (re)install the systemd units (done once)
 ```
+
+* jobs.json is re-read before each job: jobs can be added, reordered or disabled (`"enabled": false`) at any time.
+* A run directory with `DONE` (or `FAILED`) is skipped; delete the marker to redo that step.
+* A crashed step is retried (training resumes from `last.pt`, at most ~11 minutes of work lost); after three
+  crashes without progress the job is marked `FAILED` and the queue moves on.
+* The queue and TensorBoard start with WSL, unless paused (`PAUSED` file in the runs dir).
+* Core dumps are disabled for the service: one PyTorch crash wrote an 18 GB dump to `C:` (WSL crash capture).
+
+Evaluation uses the final weights (`last.pt`), not the checkpoint with the best validation score, so the
+validation-split numbers are not inflated by checkpoint selection on the same split.
 
 Measured on the full data (RTX 5070, 48 GB WSL): 3.1 iterations/s (about 9 h per 100k-iteration run including
 validation), 10.5 GB GPU memory, about 20 GB RAM (all 240 training cases are held in RAM as float16, 12.4 GB, shared
